@@ -25,7 +25,7 @@ RUN pip install -r requirements.txt
 COPY audit-demo/ ./audit-demo/
 COPY f1-audit-product/ ./f1-audit-product/
 
-# --- 12-factor wiring (server.py/audit_pipeline.py read these; see RENDER_DEPLOY.md) ---
+# --- 12-factor wiring (server.py/audit_pipeline.py read these; see docs/DEPLOY.md) ---
 ENV BIND=0.0.0.0 \
     F1_DIR=/app/f1-audit-product \
     F1_SAMPLES=/app/f1-audit-product/samples \
@@ -34,8 +34,8 @@ ENV BIND=0.0.0.0 \
 ENV PORT=10000
 EXPOSE 10000
 
-# Health endpoint: the demo serves / on GET; Render health check hits /.
-# ThreadingHTTPServer serves the marketing/demo page at / — 200 OK.
+# Health endpoint: GET /health returns 200; render.yaml uses it as the health check.
+# The demo page itself is served at /.
 HEALTHCHECK --interval=60s --timeout=10s --start-period=40s \
   CMD python -c "import urllib.request,os;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','10000')+'/health').read(1)"
 

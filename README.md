@@ -1,11 +1,14 @@
 # Forge F1 Audit Demo
 
+[![CI](https://github.com/brandonduda8/forge-f1-audit-demo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/brandonduda8/forge-f1-audit-demo/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 A small web app that audits a local business's homepage. Paste a business name
 and URL, and it fetches the live site, measures it against a fixed checklist,
 scores it out of 100 with a letter grade, and hands back a branded PDF report.
 
 Pure Python: the web server is the standard library's `ThreadingHTTPServer`, and
-the pipeline uses `requests`, `beautifulsoup4` and `fpdf2`. No database, no API
+the pipeline uses `requests`, `beautifulsoup4` with `lxml`, and `fpdf2`. No database, no API
 keys, no paid services.
 
 ## How it works
@@ -45,7 +48,7 @@ Requires Python 3.9+ (the pipeline uses `zoneinfo`).
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install -r requirements.txt lxml   # see note on lxml below
+pip install -r requirements.txt
 
 cd audit-demo
 export F1_DIR="$PWD/../f1-audit-product"
@@ -63,11 +66,6 @@ python audit_pipeline.py "Example Domain" https://example.com /tmp/f1-job
 # prints {"ok": true, "score": ..., "grade": ..., "pdf": "/tmp/f1-job/audit.pdf"}
 ```
 
-> **Note on lxml:** `f1_measure.py` parses HTML with BeautifulSoup's `lxml`
-> parser, but `lxml` is not yet listed in `requirements.txt`. Install it
-> alongside the requirements as shown above, or the measurement step fails with
-> `FeatureNotFound: lxml`.
-
 ### Configuration
 
 | Variable | Default | Purpose |
@@ -84,12 +82,8 @@ running from a clone.
 ## Deploy
 
 The repo includes a `Dockerfile` (Python 3.12 slim) and a Render Blueprint
-(`render.yaml`) for a single free-tier web service. Notes on the free-tier
-footprint are in [`RENDER_DEPLOY.md`](RENDER_DEPLOY.md). That document was
-written before this repo existed and refers to `render/...` paths; in this repo
-the same files sit at the root. The Docker image installs only
-`requirements.txt`, so it needs `lxml` added there before a deployed audit can
-succeed.
+(`render.yaml`) for a single free-tier web service. Steps for both are in
+[`docs/DEPLOY.md`](docs/DEPLOY.md).
 
 ## Repo layout
 
@@ -98,13 +92,21 @@ audit-demo/server.py           web flow: form, background jobs, progress page, P
 audit-demo/audit_pipeline.py   measure → score → report → PDF glue, pinned rubric and fix copy
 f1-audit-product/tools/        f1_measure.py (live measurements), render_pdf.py (Markdown → PDF)
 f1-audit-product/samples/      three sample PDF reports
+tests/                         pytest suite with saved HTML fixtures (no network)
 Dockerfile, render.yaml        container and Render deploy config
+docs/DEPLOY.md                 Docker and Render deploy steps
 ```
 
 ## Tests
 
-There is no automated test suite or CI yet. The pipeline was last checked by
-hand by running `audit_pipeline.py` against `https://example.com`.
+```bash
+pip install -r requirements.txt pytest
+pytest
+```
+
+The suite covers the measurement step against saved HTML fixtures, the scoring
+rubric and the PDF renderer, with no network access. GitHub Actions runs it on
+Python 3.11 and 3.12 for every push and pull request.
 
 ## License
 
