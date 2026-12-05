@@ -133,7 +133,7 @@ def test_category_average_excludes_unscored():
     speed = res["categories"]["Speed"]
     assert speed["score"] == 50  # (1 + 0) / 2; 1.6 excluded, 1.5 missing
     assert set(speed["excluded"]) == {"1.5", "1.6"}
-    assert res["categories"]["Reviews"]["score"] == 0  # nothing measured
+    assert res["categories"]["Reviews"]["score"] is None  # nothing measured: not scored, never a 0
 
 
 def all_pass_evidence():
