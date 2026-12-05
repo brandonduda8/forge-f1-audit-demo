@@ -1,5 +1,6 @@
 """f1_measure.measure(): HTML parsing against static fixtures, no network."""
 import json
+import re
 import os
 
 import pytest
@@ -34,7 +35,9 @@ def test_every_check_records_method_and_timestamp(acme):
     _, C, _, _ = acme
     expected = {"1.1", "1.5", "1.6", "1.7", "2.1", "2.4", "3.1", "3.2", "3.3", "3.4",
                 "3.5-linked", "3.7", "3.8", "4.1", "4.2", "4.3", "4.4", "4.5", "4.6",
-                "5.2", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6"}
+                "5.2", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6",
+                "7.1", "7.2", "7.3", "7.4", "7.5",                      # accessibility section
+                "8.1", "8.2", "8.3", "8.4", "8.5", "8.6", "8.7"}        # security and email trust section
     assert set(C) == expected
     for cid, c in C.items():
         assert c["method"] and c["ts"], cid
@@ -112,7 +115,11 @@ def test_only_fixture_urls_are_requested(acme):
     _, _, web, _ = acme
     routes = acme_routes()
     assert web.calls, "transport was not used"
-    assert all(url in routes for _, url in web.calls)
+    # f1_trust also requests one random, never-existing ".env" path as a control
+    # for its exposed-file check; that is the only URL outside the fixture routes.
+    extra = [url for _, url in web.calls if url not in routes]
+    assert all(re.fullmatch(re.escape(ACME) + r"/apex-checkup-[0-9a-f]{16}\.env", u) for u in extra), extra
+    assert len(set(extra)) <= 1
 
 
 def test_recorded_example_com(fake_web, tmp_path):
