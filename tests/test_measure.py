@@ -138,9 +138,9 @@ def test_unreachable_homepage_is_fatal(fake_web, tmp_path):
     ev = f1_measure.measure("Gone Co", "https://gone.test/", str(tmp_path))
     assert ev["fatal"] == "homepage unreachable"
     assert ev["checks"] == {}
-    # NOTE: the fatal path writes "evidence.json", not "<slug>-evidence.json".
-    assert (tmp_path / "evidence.json").exists()
-    assert not (tmp_path / "gone-co-evidence.json").exists()
+    # the fatal path writes the same "<slug>-evidence.json" as every other path
+    assert (tmp_path / "gone-co-evidence.json").exists()
+    assert not (tmp_path / "evidence.json").exists()
 
 
 def test_cert_info_fails_closed_without_network():
