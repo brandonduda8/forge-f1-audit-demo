@@ -123,7 +123,10 @@ def test_unknown_and_malformed_checks():
 def test_categories_weights_sum_to_100():
     assert sum(w for _, w, _ in ap.CATEGORIES) == 100
     ids = [i for _, _, ids in ap.CATEGORIES for i in ids]
-    assert sorted(ids) == sorted(ap.FIXES)
+    # accessibility (7.x) and security/email trust (8.x) have fixes but their own
+    # section scores, outside the 0-100 grade
+    assert sorted(ids + sorted(ap.SECTION_IDS)) == sorted(ap.FIXES)
+    assert not set(ids) & ap.SECTION_IDS
 
 
 def test_category_average_excludes_unscored():
