@@ -49,6 +49,8 @@ Plans (PLANS below; prices come from env, never from the browser):
   it or take it back, until it is CLAIM_LEASE_S old.
 * A subscription is ours when its plan is one create_monitor_plan() made, not only when it is
   the plan on sale today, so a new price or taking monitoring off sale never strands a subscriber.
+* unfinished_orders(): paid orders whose buyer is still owed a report, an email or a refund.
+  Everything else that remembers this is in memory and gone after a restart.
 * sales_summary(days): money numbers read from Square (ListPayments + SearchOrders +
   SearchSubscriptions + the plan's catalog price), so they survive any restart or wiped disk.
 * mark_ready_mailed, set_monitor_state, refund, find_orders,
@@ -330,8 +332,8 @@ def _update_meta(order_id, change, tries=4):
     """Read an order, let change(metadata) say which keys to write, and write them.
 
     change returns {key: value}, or None to leave the order alone. Returns (what, metadata):
-    "ok" written, "same" left alone, "closed" when Square won't update this order any more
-    (COMPLETED or CANCELED). Raises SquareUnavailable for anything else, including an answer
+    "ok" written, "same" left alone, "closed" when Square won't let this order be updated
+    (COMPLETED or CANCELED, or it plainly refuses). Raises SquareUnavailable for anything else, including an answer
     that doesn't show our write.
 
     * The whole map goes back, not only our keys: Square's docs don't say whether metadata is
@@ -363,6 +365,9 @@ def _update_meta(order_id, change, tries=4):
                 raise SquareUnavailable("Square's answer doesn't show the write")
             return "ok", kept
         if "VERSION_MISMATCH" not in _error_codes(out):
+            if code in (400, 403, 404, 405, 422):       # a plain no, and it will be no again
+                sys.stderr.write(f"Square refuses to update an order ({code})\n")
+                return "closed", meta
             raise SquareUnavailable(f"Square answered {code} to an order update")
     raise SquareUnavailable("the order kept changing")
 
@@ -774,7 +779,8 @@ def get_paid_order(order_id, now=None):
             "monitor_state": decode_monitor_state(meta.get(MON_KEY)),
             "paid_via": via}
     # a refund that was started and hasn't gone through never expires: they are still owed
-    owed = outcome["refund_started"] and not back["full"]
+    # (also when Square turned it down so far: the money still has to go back somehow)
+    owed = (outcome["refund_started"] or outcome["refund_attempt"] > 0) and not outcome["delivered"] and not back["full"]
     if (now or time.time()) - created > MAX_AGE_S and not owed:
         sub = subscription_for_order(paid, now=now) if plan == "monitor" else None
         if not sub or not sub["current"]:
@@ -1097,6 +1103,73 @@ def monitored_sites(now=None):
                         "website": website, "email": email,
                         "state": decode_monitor_state(meta.get(MON_KEY))})
     return out
+
+
+SETTLE_S = 300                 # Square's own notice gets this long to start a report first
+
+
+def unfinished_orders(now=None, days=35):
+    """[{"order_id", "kind", "website", "created", "attempt"}]: paid orders whose buyer is still
+    owed something, read from Square, so it works after any restart or wiped disk. kind:
+      "report"  neither the report nor an email about it reached the buyer
+      "email"   they opened the report (in the last 7 days) but never got the email with the link
+      "refund"  a refund was started or turned down, and the money hasn't gone back
+    Two requests to Square when nothing is owed (more only when there are many orders)."""
+    now = now or time.time()
+    _, _, loc = _cfg()
+    begin = now - days * 86400
+    orders = {o["id"]: o for o in _search_orders(loc, created_from=begin - PAIR_WINDOW_S, created_to=now)}
+    paid = {}
+    for pay in _list_payments(begin, now):
+        if pay.get("status") == "COMPLETED" and pay.get("order_id") in orders:
+            paid.setdefault(pay["order_id"], pay)
+    out = []
+    for oid, o in orders.items():
+        meta, pay = o.get("metadata") or {}, paid.get(oid)
+        plan = _plan_of(meta)
+        if not plan or not ORDER_RE.match(oid):
+            continue
+        if not pay:
+            # a monitoring order may have been paid on an invoice of its own: worth a closer look
+            # when Square knows who the buyer is
+            if plan != "monitor" or not o.get("customer_id") or not o.get("tenders"):
+                continue
+        elif _money(pay.get("refunded_money")) >= _money(pay.get("amount_money")) > 0 or not _amount_ok(pay, plan, meta):
+            continue
+        created = _parse_time((pay or o).get("created_at"))
+        did, mailed = _outcome(meta.get(OUTCOME_KEY)), meta.get(MAILED_KEY) or ""
+        if now - created < SETTLE_S:
+            continue
+        if did["delivered"]:
+            kind = "email" if mailed != "1" and now - created < 7 * 86400 else ""
+        elif did["refund_started"]:
+            kind = "refund" if now - did["refund_at"] > CLAIM_LEASE_S else ""
+        elif did["refund_attempt"]:
+            kind = "refund"
+        else:
+            kind = "" if mailed else "report"
+        if kind:
+            out.append({"order_id": oid, "kind": kind, "created": created, "attempt": did["refund_attempt"],
+                        "website": (meta.get("website") or "").strip()})
+    return out
+
+
+def configured():
+    try:
+        _cfg()
+        return True
+    except SquareUnavailable:
+        return False
+
+
+def ping():
+    """True when Square answers with our token and our location is active. Never raises."""
+    try:
+        _, _, loc = _cfg()
+        code, out = _request("GET", "/v2/locations/" + urllib.parse.quote(loc))
+    except SquareUnavailable:
+        return False
+    return code == 200 and (out.get("location") or {}).get("status", "ACTIVE") == "ACTIVE"
 
 
 def cancel_subscription(subscription_id, pinned=""):

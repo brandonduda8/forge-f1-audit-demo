@@ -657,10 +657,9 @@ def test_metadata_writes_give_up_quietly(sq, monkeypatch):
     sq.add(oid("STUCK"), SITE)
     p = pay.get_paid_order(oid("STUCK"))
     state = dict(last=1.0, month="2026-12", failing=[], not_measured=[])
-    sq.fail_order_put = True
-    assert pay.mark_ready_mailed(p) is False and pay.set_monitor_state(p, **state) is False
-    with pytest.raises(pay.SquareUnavailable):                      # the claims never pretend
-        pay.claim_delivery(p)
+    sq.fail_order_put = True                                        # a plain no: "closed", nothing to try again
+    assert pay.set_monitor_state(p, **state) is False
+    assert pay.claim_delivery(dict(p)) == "closed" and pay.claim_refund(dict(p)) == "closed"
     sq.fail_order_put = False
     real = pay._request
 

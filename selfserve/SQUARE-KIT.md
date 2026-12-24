@@ -146,7 +146,9 @@ When sandbox works, do the same steps with **Production** selected in the Develo
   order; before a refund is sent, "refund started" is. Square accepts only the first of the two, even if two copies of
   the server are running. A report that was built but never opened doesn't count as delivered.
 - If Square turns a refund down, no money moved and the buyer can try again. If Square accepts a refund and reports
-  days later that it failed, the server makes a new one by itself, up to three times.
+  days later that it failed, the server makes a new one by itself, up to three times, then emails you.
+- Whatever restarts, nobody is forgotten: when the server starts, and every 30 minutes after that, it asks Square which
+  paid orders of the last 35 days still miss a report, an email or a refund, and finishes them.
 - Three cases need you, and the buyer is told to write in: an order you closed by hand in the Dashboard, a monthly plan
   that can't be tied to its payment (item 2 below), and a refund Square keeps turning down. Refund those in the Dashboard.
 - Part of a payment sent back from the Square Dashboard (a goodwill refund) doesn't take the report away. A full
@@ -186,9 +188,9 @@ I checked these against Square's developer docs and forum answers from Square st
 14. **Paid orders stay open.** The kit can only write "delivered" and "refund started" on an order Square still allows
     updates to. Square's reference says a COMPLETED order can't be updated, and Square staff said in August 2026 that a
     payment link's order stays OPEN after it's paid. If you close an order by hand in the Dashboard, the buyer still
-    gets the report, but refunding that order is then yours to do by hand. **First sandbox test:** after a test
-    purchase, check that the order's metadata shows `apex_report_delivered` and still shows `website`. If it can't be
-    written, buyers wait two minutes for a finished report.
+    gets the report, but refunding that order is then yours to do by hand (you get an email). **First sandbox test:** after a test
+    purchase, check that the order's metadata shows `apex_report_delivered` and still shows `website`. If Square
+    refuses to write it, buyers still get their report, but every refund becomes yours to do by hand, so don't go live.
 15. **Refund states.** The kit reads each refund's status, because the docs don't say whether `refunded_money` counts a
     refund that's still PENDING. PENDING counts as refunded. REJECTED and FAILED don't.
 16. **Bank transfers.** Square's docs say ACH bank transfer is on by default for eligible one-time links, and takes days

@@ -515,19 +515,21 @@ def send(kind, to, **ctx):
 _alerted = {}                    # what -> when: the owner hears about one thing once a day
 
 
-def alert(what, *lines):
-    """Tell the owner that something needs a person. `what` names the subject: the same one is
-    mailed at most once a day. The log line always goes out. Never raises; no private data in it."""
+def alert(what, *lines, about=""):
+    """Tell the owner that something needs a person: `what` in the subject and the log, `about`
+    (which sale) and the lines only in the email. The same thing is mailed at most once a day.
+    True when it was mailed. Never raises."""
     sys.stderr.write("ALERT " + _safe_line(what, 80) + "\n")
     with _health_lock:
-        t = _alerted.get(what)
+        key = what + "|" + about
+        t = _alerted.get(key)
         if t is not None and time.monotonic() - t < 86400:
             return False
-        _alerted[what] = time.monotonic()
+        _alerted[key] = time.monotonic()
         while len(_alerted) > 200:
             _alerted.pop(next(iter(_alerted)))
-    ok = bool(owner()) and send("owner_alert", owner(), items=list(lines)) is not False
+    ok = bool(owner()) and send("owner_alert", owner(), items=[what[0].upper() + what[1:] + "."] + list(lines)) is not False
     if not ok:
         with _health_lock:
-            _alerted.pop(what, None)
+            _alerted.pop(key, None)
     return ok
