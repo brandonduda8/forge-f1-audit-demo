@@ -40,12 +40,14 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
 5. Monthly Monitoring only partly works in Square's sandbox (Square's own staff say so). If it won't complete,
    test it in step 6 with real money and refund yourself. Don't sell it until that real test has passed.
 
-## 5. Buyer emails and the monthly re-check (needed only to sell Monthly Monitoring)
-The Checkup and Pro sell without this. Monthly Monitoring stays hidden until emails are on, because buyers need
-a copy of the renewal terms and a way to get their cancel link back.
+## 5. Buyer emails (needed before any real sale) and the monthly re-check
+With real Square money, checkout stays off until emails are on. A report link is as private as the report, so a lost
+one is only ever sent to the inbox that paid. In the sandbox you can buy without emails, except Monthly Monitoring.
 - **Emails** (report ready, monthly check, and "find my report" links): set `MAIL_BACKEND=smtp` and the `SMTP_*`
   and `MAIL_FROM` values (a free Gmail with an app password works), then set the site's `APEX_EMAILS=on`.
   Only buyers get them, and each has a link to manage or cancel.
+- **If a buyer writes in about a lost link**, look the sale up in your Square Dashboard and send the link only to the
+  email address on that payment, never to the address that wrote in if it's a different one.
 - **Monthly re-check**: in GitHub → repo **Settings → Secrets and variables → Actions**, add `APEX_API_BASE` and
   `APEX_ADMIN_TOKEN` (the same owner password). The daily `apex-monitor` workflow then wakes the server and
   re-checks each monitored site once its last check is 25+ days old. Without the secrets it does nothing.

@@ -47,7 +47,7 @@ services:
         sync: false
       - key: ADMIN_TOKEN            # your owner page password, 24+ random characters; admin is off without it
         sync: false
-      - key: MAIL_BACKEND           # off until you send buyers their emails; Monthly Monitoring is only sold when this is smtp
+      - key: MAIL_BACKEND           # off until you send buyers their emails; with production Square nothing is sold until this is smtp
         value: "off"
       - key: SMTP_HOST              # only when MAIL_BACKEND=smtp
         sync: false

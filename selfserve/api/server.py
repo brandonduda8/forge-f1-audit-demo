@@ -6,16 +6,17 @@ Endpoints (all JSON unless noted; CORS allowed for SITE_ORIGIN only):
   POST /api/check   {"url": "..."}     free mini-check: grade, score, top 3 problem titles
   GET  /api/plans                      the plans on sale: [{"id","label","cents","kind","available"}]
                                        (monitor also has "first_cents"; it is on sale only while
-                                       buyer emails are on, so every buyer gets the renewal terms)
+                                       buyer emails are on, so every buyer gets the renewal terms;
+                                       with real money, nothing is on sale until they are on)
   POST /api/checkout {"url", "plan"}   makes a Square hosted checkout for that website and plan
                                        (plan: checkup (default) | pro | monitor); returns its URL
   GET  /api/report?order_id=...        paid report for the website on that Square order
   GET  /api/report.pdf?order_id=...    the same report as a PDF (application/pdf)
   POST /api/refund  {"order_id": ...}  automatic full refund, only when the site could not be reached
                                        (a monitoring order's subscription is cancelled first)
-  POST /api/find    {"email", "website"} find a lost report link. Emails on: the links are emailed to
-                                       that address and the answer is always {"ok": true, "emailed": true}.
-                                       Emails off: the links come back in the answer (last 30 days).
+  POST /api/find    {"email", "website"} email a lost report link to the address that paid. The answer
+                                       never holds a link and never says whether anything was found.
+                                       Emails off: always 503 (the page then gives the support address).
   GET  /api/dashboard?order_id=...     the buyer's dashboard: plan, report link, scan history,
                                        latest changes, monitoring subscription
   POST /api/cancel  {"order_id": ...}  cancel Monthly Monitoring (Square ends it after the paid month)
@@ -464,31 +465,22 @@ def runner_normalize(raw):
     return runner.normalize_url(raw)
 
 
+EMAILS_OFF_MSG = ("We can't email report links yet. Write to our support address from the email address you paid "
+                  "with, and we'll send your link there.")
+
+
 def find_reports(email, website):
-    """Emails on: the links go only to that address, in the background, and the answer is the
-    same whether or not anything was found (so it reveals nothing and opens nothing)."""
-    if mailer.enabled():
-        if not mailer.valid_address(email):
-            return 400, {"ok": False, "error": "Enter the email address you paid with."}
-        want = site_key(website)
-        if not want:
-            return 400, {"ok": False, "error": "Enter the website you bought the checkup for."}
-        threading.Thread(target=_email_links, args=(email, want), daemon=True).start()
-        return 200, {"ok": True, "emailed": True}
-    try:
-        found = pay.find_orders(email)
-    except pay.PaymentError as e:
-        return 400, {"ok": False, "error": str(e)}
-    except pay.SquareUnavailable:
-        return 503, {"ok": False, "error": "We couldn't reach the payment system. Try again in a minute."}
+    """A report link opens the report and can cancel a subscription, so it only ever goes to the
+    inbox that paid. The answer is the same whether or not anything was found."""
+    if not mailer.valid_address(email):
+        return 400, {"ok": False, "error": "Enter the email address you paid with."}
     want = site_key(website)
-    hits = [f for f in found if want and site_key(f["website"]) == want]
-    if not hits:
-        return 404, {"ok": False, "error": "We couldn't find a report for that email and website in the last 30 days. "
-                                           "Use the email you typed at checkout."}
-    return 200, {"ok": True, "reports": [
-        {"site": want, "created": h["created"], "path": "report.html?order_id=" + h["order_id"]}
-        for h in hits[:5]]}
+    if not want:
+        return 400, {"ok": False, "error": "Enter the website you bought the checkup for."}
+    if not mailer.enabled():
+        return 503, {"ok": False, "emails_off": True, "error": EMAILS_OFF_MSG}
+    threading.Thread(target=_email_links, args=(email, want), daemon=True).start()
+    return 200, {"ok": True, "emailed": True}
 
 
 def _email_links(email, want):
@@ -513,12 +505,18 @@ def _email_links(email, want):
         sys.stderr.write(f"find email skipped: {type(e).__name__}\n")
 
 
+def can_sell(plan):
+    """Real money is only taken while buyer emails are on: the report link by email is the only
+    way back for a buyer who closes the tab. Practice mode (Square sandbox) needs no email,
+    except for Monthly Monitoring, whose buyers must always get the terms and cancel link."""
+    return mailer.enabled() or (plan != "monitor" and pay.env_name() != "production")
+
+
 def plans_on_sale():
-    """Square's plans, with Monthly Monitoring on sale only while buyer emails are on."""
+    """Square's plans, each on sale only when can_sell() says so."""
     plans = pay.public_plans()
-    mail_on = mailer.enabled()
     for p in plans:
-        if p.get("id") == "monitor" and not mail_on:
+        if not can_sell(p.get("id")):
             p["available"] = False
     return plans
 
@@ -527,8 +525,10 @@ def start_checkout(raw_url, plan="checkup"):
     """Normalize the website first, so a buyer only ever pays for an address we can check."""
     if not PLAN_RE.match(plan or "") or plan not in PLAN_MODE:
         return 400, {"ok": False, "error": "That plan isn't available."}
-    if plan == "monitor" and not mailer.enabled():        # the buyer must get the terms and cancel link
-        return 400, {"ok": False, "error": "That plan isn't available."}
+    if not can_sell(plan):
+        if plan == "monitor":
+            return 400, {"ok": False, "error": "That plan isn't available."}
+        return 503, {"ok": False, "error": "Checkout isn't switched on yet."}
     try:
         url = runner_normalize(raw_url)
     except ValueError as e:
@@ -977,6 +977,9 @@ def check_startup():
         sys.stderr.write(f"warning: ADMIN_TOKEN is shorter than {ADMIN_MIN_LEN} characters, so admin is off\n")
     if mailer.backend() != "off" and not mailer.enabled():
         sys.stderr.write("warning: MAIL_BACKEND is on but SMTP_HOST, MAIL_FROM or SITE_ORIGIN is missing; no email is sent\n")
+    if pay.env_name() == "production" and not mailer.enabled():
+        sys.stderr.write("warning: buyer emails are off, so checkout stays off with production Square "
+                         "(a buyer who closes the tab could not get the report back)\n")
 
 
 def main():

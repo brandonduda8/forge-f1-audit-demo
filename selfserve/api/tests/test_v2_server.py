@@ -1235,13 +1235,52 @@ def test_find_emails_the_links_when_mail_is_on(api, capture_mail):
     assert call(api["base"], "/api/find", {"email": "not an email", "website": "shop.example"})[0] == 400
 
 
-def test_find_returns_links_when_mail_is_off(api, monkeypatch):
+def test_find_never_shows_links_even_when_mail_is_off(api, monkeypatch):
+    """Knowing a buyer's email and website is not proof of being that buyer."""
     monkeypatch.delenv("MAIL_BACKEND", raising=False)
     api["fake"].found = [{"email": "buyer@shop.example", "order_id": OID_CHECKUP,
                           "website": "https://shop.example/", "created": JAN1}]
-    code, _, body = call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "shop.example"})
-    assert code == 200 and body["reports"][0]["path"] == "report.html?order_id=" + OID_CHECKUP
-    assert call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "x.example"})[0] == 404
+    asked = []
+    monkeypatch.setattr(square_api, "find_orders", lambda email: asked.append(email) or api["fake"].find_orders(email))
+    hit = call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "shop.example"})
+    assert hit[0] == 503 and OID_CHECKUP not in json.dumps(hit[2]) and "reports" not in hit[2]
+    # a miss gets the very same answer, so it doesn't even say whether someone is a customer
+    for email, site in (("buyer@shop.example", "x.example"), ("nobody@shop.example", "shop.example")):
+        miss = call(api["base"], "/api/find", {"email": email, "website": site})
+        assert (miss[0], miss[2]) == (hit[0], hit[2])
+    assert asked == []
+
+
+@pytest.mark.parametrize("mail", ["off", "on"])
+def test_no_endpoint_gives_an_order_reference_for_an_email(api, monkeypatch, capture_mail, mail):
+    if mail == "off":
+        monkeypatch.delenv("MAIL_BACKEND", raising=False)
+    api["fake"].found = [{"email": "buyer@shop.example", "order_id": OID_CHECKUP,
+                          "website": "https://shop.example/", "created": JAN1}]
+    who = {"email": "buyer@shop.example", "website": "shop.example", "url": "https://shop.example/"}
+    for path in ("/api/find", "/api/check", "/api/cancel", "/api/refund"):
+        assert OID_CHECKUP not in json.dumps(call(api["base"], path, who)[2])
+    for path in ("/api/report", "/api/report.pdf", "/api/dashboard"):
+        assert OID_CHECKUP not in json.dumps(call(api["base"], path + "?email=buyer@shop.example&website=shop.example")[2])
+
+
+def test_real_sales_wait_until_the_report_can_be_emailed(api, monkeypatch, capsys):
+    """With real money, a buyer who closes the tab must be able to get the report back."""
+    monkeypatch.delenv("MAIL_BACKEND", raising=False)
+    monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    monkeypatch.setenv("SQUARE_ENV", "production")
+    code, _, body = call(api["base"], "/api/checkout", {"url": "shop.example"})
+    assert code == 503 and "switched on" in body["error"] and api["fake"].checkouts == []
+    assert not any(p["available"] for p in call(api["base"], "/api/plans")[2]["plans"])
+    server.check_startup()
+    assert "checkout stays off" in capsys.readouterr().err
+    for k, v in (("MAIL_BACKEND", "smtp"), ("SMTP_HOST", "mail.example"), ("MAIL_FROM", "checkup@apex.example")):
+        monkeypatch.setenv(k, v)
+    assert call(api["base"], "/api/checkout", {"url": "shop.example"})[0] == 200
+    # practice mode sells without email, so the first test purchase needs less setup
+    monkeypatch.delenv("MAIL_BACKEND")
+    monkeypatch.setenv("SQUARE_ENV", "sandbox")
+    assert call(api["base"], "/api/checkout", {"url": "shop.example"})[0] == 200
 
 
 def test_store_deletes_one_time_scans_after_30_days(db):

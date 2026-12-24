@@ -289,21 +289,6 @@ test("report page: 402 shows the server's reason, or a payment message", async (
   assert.equal(d.getElementById("report-status").textContent, "We couldn't find a completed payment for this link.");
 });
 
-test("find page: lists only same-site report links, as text", async () => {
-  const F = require("../find.js");
-  const d = page(["find-result"]);
-  const list = d.getElementById("find-result");
-  const n = F.renderMatches(d, list, { reports: [
-    { site: "<b>roof</b>.com", created: 1700000000, path: "report.html?order_id=" + SID },
-    { site: "evil", created: 1, path: "https://evil.example/report.html?order_id=" + SID },
-    { site: "evil3", created: 1, path: "report.html?order_id=" + SID + "&x=<b>" },
-    { site: "evil2", created: 1, path: "javascript:alert(1)" }] });
-  assert.equal(n, 1);
-  const html = serialize(list);
-  assert.ok(html.includes('href="report.html?order_id=' + SID + '"'));
-  assert.ok(!html.includes("evil") && !html.includes("javascript:") && !html.includes("<b>"));
-});
-
 test("report page: 422 refundable offers retry and automatic refund", async () => {
   mockFetch({ "/api/report?": [{ status: 422, body: { ok: false, error: EVIL, refundable: true } }, { status: 200, body: REPORT }],
     "/api/refund": { status: 200, body: { ok: true, status: "pending" } } });
@@ -621,13 +606,6 @@ test("report links to the order's dashboard", () => {
   assert.ok(!serialize(R.renderReport(doc, REPORT, cfg, "bad id")).includes("dashboard.html"));
 });
 
-test("find page also links each report's dashboard", () => {
-  const F = require("../find.js");
-  const d = page(["find-result"]);
-  F.renderMatches(d, d.getElementById("find-result"), { reports: [{ site: "roof.com", created: 1700000000, path: "report.html?order_id=" + SID }] });
-  assert.ok(serialize(d.getElementById("find-result")).includes('href="dashboard.html?order_id=' + SID + '"'));
-});
-
 // Real-shaped responses (copied from server.dashboard / server.admin_summary / monitor.diff), shared with contract.mjs.
 const fixture = (name) => JSON.parse(fs.readFileSync(new URL("./fixtures/" + name, import.meta.url), "utf8"));
 const DASH = fixture("dashboard.json");
@@ -924,7 +902,7 @@ test("find page: with emails on, the answer says the links were emailed and show
   const form = mk("form", { id: "find-form" });
   const email = mk("input", { id: "find-email" }); email.value = "owner@example.com";
   const site = mk("input", { id: "find-site" }); site.value = "roof.example";
-  const d = page(["find-status", "find-result"], [form, email, site, mk("button", { id: "find-btn" })]);
+  const d = page(["find-status"], [form, email, site, mk("button", { id: "find-btn" })]);
   F2.init(d, win(""));
   form.submit();
   await tick();
@@ -934,14 +912,26 @@ test("find page: with emails on, the answer says the links were emailed and show
   assert.equal(st.textContent, F2.EMAILED_MESSAGE);
   assert.match(st.textContent, /We've emailed the links to that address if we found any/);
   assert.ok(!/error/.test(st.className), "not shown as an error");
-  assert.equal(d.getElementById("find-result").hidden, true);
   assert.equal(d.getElementById("find-btn").disabled, false);
-  // emails off: links in the response, as before
+  // a server that answered with links (an old one, or a wrong one) still can't get them onto the page
   mockFetch({ "/api/find": { status: 200, body: { ok: true, reports: [{ site: "roof.example", created: 1795731516, path: "report.html?order_id=" + SID }] } } });
   form.submit();
   await tick();
-  assert.match(st.textContent, /Found it/);
-  assert.ok(serialize(d.getElementById("find-result")).includes("dashboard.html?order_id=" + SID));
+  assert.ok(!serialize(d.body).includes(SID) && /error/.test(st.className));
+});
+
+test("find page: with emails off, it gives the support address and never a link", async () => {
+  mockFetch({ "/api/find": { status: 503, body: { ok: false, emails_off: true, error: "We can't email report links yet." } } });
+  const form = mk("form", { id: "find-form" });
+  const email = mk("input", { id: "find-email" }); email.value = "owner@example.com";
+  const site = mk("input", { id: "find-site" }); site.value = "roof.example";
+  const d = page(["find-status"], [form, email, site, mk("button", { id: "find-btn" })]);
+  const w = win(""); w.APEX_CONFIG = Object.assign({}, w.APEX_CONFIG, { supportEmail: "help@apex.example" });
+  F2.init(d, w);
+  form.submit();
+  await tick();
+  const html = serialize(d.getElementById("find-status"));
+  assert.ok(html.includes('href="mailto:help@apex.example"') && html.includes("the email address you paid with"));
 });
 
 test("renewal terms: printable block on the dashboard and report, only for monitoring", () => {

@@ -287,19 +287,14 @@ def test_no_refund_after_delivered_report(stack):
     assert all(r["payment_id"] not in ("PAY" + GOOD[-20:], "PAY" + DELIVERED[-20:]) for r in stack["sq"].refunds)
 
 
-def test_find_my_report(stack):
-    roof_host = stack["roof"].split("//")[1]
+def test_find_my_report_never_answers_with_a_link(stack):
+    """This server runs with buyer emails off, as a fresh setup does."""
+    n = len(stack["sq"].lists)
     code, _, body = jcall(stack["base"], "/api/find", {"email": "Owner@Roof.example", "website": stack["roof"]})
-    assert code == 200 and body["reports"][0]["path"] == "report.html?order_id=" + GOOD, body
-    assert body["reports"][0]["site"] == roof_host.split(":")[0]
-    assert len(stack["sq"].lists) >= 2          # more payments than one page: it followed the cursor
-    q = stack["sq"].lists[0]
-    assert q["location_id"] == [LOC] and q["begin_time"] and q["sort_order"] == ["DESC"]
-    # right email, wrong website: nothing (an email alone never lists someone's purchases)
-    code, _, body = jcall(stack["base"], "/api/find", {"email": "owner@roof.example", "website": "other.example"})
-    assert code == 404 and "reports" not in body
-    code, _, body = jcall(stack["base"], "/api/find", {"email": "not-an-email", "website": "x.example"})
-    assert code == 400
+    assert code == 503 and GOOD not in json.dumps(body) and "reports" not in body
+    code2, _, body2 = jcall(stack["base"], "/api/find", {"email": "nobody@roof.example", "website": "other.example"})
+    assert (code2, body2) == (code, body) and len(stack["sq"].lists) == n
+    assert jcall(stack["base"], "/api/find", {"email": "not-an-email", "website": "x.example"})[0] == 400
 
 
 def test_unknown_routes_and_bad_bodies(stack):

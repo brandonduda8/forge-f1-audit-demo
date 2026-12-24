@@ -25,8 +25,9 @@ scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
    `GET {APEX_API_BASE}/api/report?order_id=...`; and shows the full report, a Download PDF
    link and a Print button. If the site can't be reached the page offers an automatic refund
    via `POST {APEX_API_BASE}/api/refund`.
-4. `find.html` gets a lost link back from the email paid with plus the website. When the API answers
-   `{"ok": true, "emailed": true}` (buyer emails on) the links went to that inbox and the page shows none.
+4. `find.html` asks for a lost link with the email paid with plus the website. The links only ever go to
+   that inbox: the API answers `{"ok": true, "emailed": true}` whether or not it found anything, and the
+   page never shows a link. With buyer emails off it gives the support address instead.
 5. `dashboard.html?order_id=...` (linked from the report page and Find my report) shows the plan,
    the report link, check history, the latest changes and the subscription; Monthly Monitoring can
    be cancelled there after an in-page confirmation (`POST /api/cancel`); the Monitoring section then
