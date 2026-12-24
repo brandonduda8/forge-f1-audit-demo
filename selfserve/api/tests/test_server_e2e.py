@@ -160,7 +160,8 @@ def test_checkout_makes_square_link_without_card_data(stack):
     sent = sq.links[-1]
     order = sent["order"]
     assert order["location_id"] == LOC
-    assert order["metadata"] == {"apex": "apex-checkup-v1", "website": stack["plumb"] + "/"}  # normalized
+    assert order["metadata"] == {"apex": "apex-checkup-v1", "website": stack["plumb"] + "/",  # normalized
+                                 "price_cents": "2900"}
     assert order["line_items"][0]["base_price_money"] == {"amount": 2900, "currency": "USD"}
     assert sent["checkout_options"]["redirect_url"] == ORIGIN + "/report.html"
     assert sent["idempotency_key"] and not any(k in json.dumps(sent) for k in ("card_number", "cvv", "source_id"))

@@ -25,7 +25,8 @@ Plans (PLANS below; prices come from env, never from the browser):
   Returns the hosted checkout URL and the order id (the buyer's report reference).
 * get_paid_order(order_id): GET /v2/orders/{id}, then GET /v2/payments/{id} for its
   tender. Refuses unless the order is ours (location + metadata marker), the payment
-  is COMPLETED, covers that plan's price (for "monitor": the first-month price), is
+  is COMPLETED, covers the price THIS order asked for (price_cents on its metadata, written
+  when the checkout was made, so a later price change never locks out a buyer who paid), is
   under 30 days old (for "monitor" the 30 days are waived while the subscription is
   current: ACTIVE and charged through today), and the website is on the order.
   If a monitor order has no payment of its own, the paired subscription's first
@@ -35,8 +36,16 @@ Plans (PLANS below; prices come from env, never from the browser):
   order, so we pair them by customer + payment time (see _pair) and pin the pair on
   the order's metadata once found. Ambiguous pairs are never guessed or pinned.
 * Durable state on the order's metadata (Square keeps it; our disk may be wiped):
-  apex_report_delivered=1, apex_ready_mailed=1, apex_subscription_id, and apex_mon
-  (the monthly monitoring state, <= 255 chars). Writes retry once on VERSION_MISMATCH.
+  apex_report_delivered (the order's outcome: "1" report handed over, "refund" refund
+  started; see claim_delivery / claim_refund), apex_ready_mailed=1, apex_subscription_id,
+  and apex_mon (the monthly monitoring state, <= 255 chars). Writes retry once on
+  VERSION_MISMATCH. A payment-link order stays OPEN after it is paid, which is what lets us
+  write to it; Square refuses to update an order someone has closed by hand.
+* Report or refund, never both: claim_delivery and claim_refund write that one outcome with
+  the order version they read, so Square lets exactly one of them win, even when two servers
+  run at once (every redeploy does that for a moment).
+* A subscription is ours when its plan is one create_monitor_plan() made, not only when it is
+  the plan on sale today, so a new price or taking monitoring off sale never strands a subscriber.
 * sales_summary(days): money numbers read from Square (ListPayments + SearchOrders +
   SearchSubscriptions + the plan's catalog price), so they survive any restart or wiped disk.
 * mark_delivered, mark_ready_mailed, set_monitor_state, refund, find_orders,
@@ -85,6 +94,10 @@ PAIR_SLACK_S = 30 * 60                 # a subscription is created within this l
 MAX_PAGES = 20
 META_VALUE_MAX = 255                   # Square: metadata values are at most 255 characters
 MON_KEY = "apex_mon"
+PRICE_KEY = "price_cents"              # what this order asked for, written when the checkout is made
+OUTCOME_KEY = "apex_report_delivered"  # "1" = report handed over, "refund" = refund started
+DELIVERED, REFUNDING = "1", "refund"
+MONITOR_PLAN_NAME = "Apex Forge Monthly Monitoring"
 PAID_INVOICE = ("PAID", "PARTIALLY_REFUNDED", "REFUNDED")
 
 PLANS = {
@@ -104,6 +117,10 @@ class PaymentError(Exception):
 
 class SquareUnavailable(Exception):
     """Square could not be reached, or the server is not configured."""
+
+
+class RefundFailed(Exception):
+    """Square answered that this refund will not happen (REJECTED or FAILED). No money moved."""
 
 
 def _test_mode():
@@ -231,8 +248,8 @@ def checkout_url_ok(url):
     return any(host == h or host.endswith("." + h) for h in CHECKOUT_HOSTS)
 
 
-def _order_meta(website, plan):
-    meta = {"apex": MARKER, "website": website[:META_VALUE_MAX]}
+def _order_meta(website, plan, cents):
+    meta = {"apex": MARKER, "website": website[:META_VALUE_MAX], PRICE_KEY: str(cents)}
     if plan != "checkup":          # an order without "plan" is a checkup (older orders have none)
         meta["plan"] = plan
     return meta
@@ -259,7 +276,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
         # Square: subscription payment links take quick_pay only, and price_money should
         # equal the price of the plan's first priced phase (here the first month).
         money = {"amount": info["first_cents"], "currency": "USD"}
-        body["quick_pay"] = {"name": "Apex Forge Monthly Monitoring", "price_money": money, "location_id": loc}
+        body["quick_pay"] = {"name": MONITOR_PLAN_NAME, "price_money": money, "location_id": loc}
         options["subscription_plan_id"] = monitor_variation_id()
     else:
         money = {"amount": info["cents"], "currency": "USD"}
@@ -267,7 +284,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
             "location_id": loc,
             "line_items": [{"name": _short(info["label"]), "quantity": "1",
                             "note": website[:500], "base_price_money": money}],
-            "metadata": _order_meta(website, plan),
+            "metadata": _order_meta(website, plan, money["amount"]),
         }
     code, out = _request("POST", "/v2/online-checkout/payment-links", body)
     if code != 200:
@@ -276,7 +293,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
     url, order_id = link.get("url") or "", link.get("order_id") or ""
     if not checkout_url_ok(url) or not ORDER_RE.match(order_id):
         raise SquareUnavailable("Square returned an unexpected checkout link")
-    if plan == "monitor" and not _tag_link_order(order_id, website, plan, out):
+    if plan == "monitor" and not _tag_link_order(order_id, website, plan, money["amount"], out):
         _delete_link(link.get("id") or "")
         raise SquareUnavailable("could not record the website on the subscription order")
     return url, order_id
@@ -284,27 +301,38 @@ def create_checkout(website, redirect_url, plan="checkup"):
 
 # ---------------------------------------------------------------- order metadata writes
 
-def _write_meta(order_id, meta, version=None):
+def _put_meta(order_id, meta, version):
+    """One UpdateOrder. The idempotency key names the order, the version and the exact keys
+    written, so a retried request is recognised as the same one and a request for a newer
+    version is never mistaken for an older one."""
+    digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()[:16]
+    body = {"idempotency_key": f"apex-{order_id}-v{version}-{digest}"[:192],
+            "order": {"version": version, "metadata": dict(meta)}}
+    return _request("PUT", "/v2/orders/" + urllib.parse.quote(order_id), body)
+
+
+def _write_meta(order_id, meta, version=None, only_if=None):
     """UpdateOrder with these metadata keys. Returns the updated order, or None.
 
     Never raises. On VERSION_MISMATCH (someone else wrote the order since we read it) the
-    order is read again and the write tried once more. The idempotency key names the order,
-    the version and the exact keys written, so a retried request is recognised as the same
-    one and a request for a newer version is never mistaken for an older one."""
+    order is read again and the write tried once more. only_if: write only while the order's
+    outcome is this value."""
     if not ORDER_RE.match(order_id or ""):
         return None
     path = "/v2/orders/" + urllib.parse.quote(order_id)
-    digest = hashlib.sha256(json.dumps(meta, sort_keys=True).encode()).hexdigest()[:16]
+    if only_if is not None:
+        version = None                 # always look first
     for attempt in range(2):
         try:
             if version is None:
                 code, out = _request("GET", path)
                 if code != 200:
                     return None
-                version = (out.get("order") or {}).get("version")
-            body = {"idempotency_key": f"apex-{order_id}-v{version}-{digest}"[:192],
-                    "order": {"version": version, "metadata": dict(meta)}}
-            code, out = _request("PUT", path, body)
+                order = out.get("order") or {}
+                version = order.get("version")
+                if only_if is not None and (order.get("metadata") or {}).get(OUTCOME_KEY) != only_if:
+                    return None
+            code, out = _put_meta(order_id, meta, version)
         except SquareUnavailable:
             return None
         if code == 200:
@@ -316,13 +344,13 @@ def _write_meta(order_id, meta, version=None):
     return None
 
 
-def _tag_link_order(order_id, website, plan, link_out):
+def _tag_link_order(order_id, website, plan, cents, link_out):
     """UpdateOrder metadata on the order a quick_pay link made. True when Square kept it."""
     version = None
     for o in ((link_out.get("related_resources") or {}).get("orders") or []):
         if o.get("id") == order_id:
             version = o.get("version")
-    want = _order_meta(website, plan)
+    want = _order_meta(website, plan, cents)
     order = _write_meta(order_id, want, version)
     meta = (order or {}).get("metadata") or {}
     return all(meta.get(k) == v for k, v in want.items())
@@ -346,12 +374,70 @@ def _after_write(paid, order, **fields):
     return True
 
 
+CLAIM_TRIES = 4
+
+
+def _claim(paid, outcome):
+    """Write this order's outcome once. "ok": recorded (now, or already ours). "taken": the
+    other outcome got there first. "refused": Square won't update this order (for example
+    someone closed it in the Dashboard). Raises SquareUnavailable when Square can't be reached.
+
+    The write names the order version we read, so if anything changed the order in between
+    Square refuses it and we look again: two servers can never both win."""
+    order_id = paid.get("order_id") or ""
+    if not ORDER_RE.match(order_id):
+        return "refused"
+    path = "/v2/orders/" + urllib.parse.quote(order_id)
+    version, now = paid.get("order_version"), paid.get("outcome", "")
+    for _ in range(CLAIM_TRIES):
+        if version is None:
+            code, out = _request("GET", path)
+            if code != 200:
+                return "refused"
+            order = out.get("order") or {}
+            version, now = order.get("version"), (order.get("metadata") or {}).get(OUTCOME_KEY) or ""
+        if now == outcome:
+            _after_write(paid, {"version": version}, **_outcome_fields(now))
+            return "ok"
+        if now in (DELIVERED, REFUNDING):
+            _after_write(paid, {"version": version}, **_outcome_fields(now))
+            return "taken"
+        code, out = _put_meta(order_id, {OUTCOME_KEY: outcome}, version)
+        if code == 200:
+            return "ok" if _after_write(paid, out.get("order") or {}, **_outcome_fields(outcome)) else "refused"
+        if "VERSION_MISMATCH" not in _error_codes(out):
+            return "refused"
+        version = None
+    raise SquareUnavailable("the order kept changing")
+
+
+def _outcome_fields(value):
+    return {"outcome": value or "", "delivered": value == DELIVERED, "refund_started": value == REFUNDING}
+
+
+def claim_delivery(paid):
+    """Record that the report is handed over, unless a refund was started. See _claim."""
+    return _claim(paid, DELIVERED)
+
+
+def claim_refund(paid):
+    """Record that a refund is starting, unless the report was handed over. See _claim."""
+    return _claim(paid, REFUNDING)
+
+
+def release_refund(paid):
+    """The refund definitely did not happen: the payment buys the report again. Best effort."""
+    order = _write_meta(paid.get("order_id") or "", {OUTCOME_KEY: "0"}, paid.get("order_version"),
+                        only_if=REFUNDING)
+    return _after_write(paid, order, **_outcome_fields("0"))
+
+
 def mark_delivered(paid):
-    """Best effort. Returns True when Square recorded it on the order. Never raises."""
-    if paid.get("delivered"):
-        return True
-    order = _write_meta(paid.get("order_id") or "", {"apex_report_delivered": "1"}, paid.get("order_version"))
-    return _after_write(paid, order, delivered=True)
+    """claim_delivery for callers that only need True (Square recorded it) or False. Never raises."""
+    try:
+        return claim_delivery(paid) == "ok"
+    except SquareUnavailable:
+        return False
 
 
 def mark_ready_mailed(paid):
@@ -499,13 +585,58 @@ def _paid_payment(order):
     return None
 
 
+def _money(m):
+    try:
+        return int((m or {}).get("amount") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _refund_status(pay):
+    """{"back": cents refunded or on their way, "full": all of it, "failed": refunds that didn't happen}.
+
+    Square keeps every refund's id on the payment, also the ones that were REJECTED or FAILED,
+    and refunded_money may not include one that is still PENDING, so when the ids don't settle
+    it each refund is read. A refund we can't read counts as the whole payment (no report)."""
+    paid, done = _money(pay.get("amount_money")), _money(pay.get("refunded_money"))
+    ids = [i for i in pay.get("refund_ids") or [] if isinstance(i, str)]
+    if done >= paid > 0:
+        return {"back": done, "full": True, "failed": 0}
+    if not ids:
+        return {"back": done, "full": False, "failed": 0}
+    back = failed = 0
+    for rid in ids[:20]:
+        code, out = _request("GET", "/v2/refunds/" + urllib.parse.quote(rid, safe=""))
+        row = (out.get("refund") or {}) if code == 200 else {}
+        status = str(row.get("status") or "").upper()
+        if status in ("REJECTED", "FAILED"):
+            failed += 1
+        elif status:
+            back += _money(row.get("amount_money"))
+        else:
+            return {"back": paid, "full": True, "failed": failed}
+    back = max(back, done)
+    return {"back": back, "full": back >= paid > 0, "failed": failed}
+
+
 def _refunded(pay):
-    return int(((pay.get("refunded_money") or {}).get("amount")) or 0) > 0 or bool(pay.get("refund_ids"))
+    """The whole payment went back (or is on its way). Part of it, or a refund Square turned
+    down, is not a refund: the buyer still paid for the report."""
+    return _refund_status(pay)["full"]
 
 
-def _amount_ok(pay, plan):
+def _asked_cents(meta, plan):
+    """What this order asked the buyer for. Orders from before the price was recorded fall
+    back to today's price."""
+    raw = str((meta or {}).get(PRICE_KEY) or "")
+    if re.match(r"^[1-9][0-9]{2,5}$", raw) and int(raw) <= 100000:
+        return int(raw)
+    return plan_info(plan)["first_cents"]
+
+
+def _amount_ok(pay, plan, meta):
     money = pay.get("amount_money") or {}
-    return money.get("currency") == "USD" and int(money.get("amount") or 0) >= plan_info(plan)["first_cents"]
+    return money.get("currency") == "USD" and _money(money) >= _asked_cents(meta, plan)
 
 
 def _plan_of(meta):
@@ -559,18 +690,19 @@ def get_paid_order(order_id, now=None):
         # Unconfirmed: Square may charge the first month on an invoice of its own rather
         # than on the link's order. Accept that only when everything lines up.
         cust = order.get("customer_id") or ""
-        if ORDER_RE.match(cust) and monitor_variation_id():
+        if ORDER_RE.match(cust):
             found_sub = _pair_for(loc, cust, _search_subscriptions([cust]), order, {})
             if found_sub and subscription_is_current(found_sub, now):
                 pay, via = _invoice_payment(found_sub, cust, loc), "invoice"
     if not pay:
         raise PaymentError("We couldn't find a completed payment for this link.")
-    if not _amount_ok(pay, plan):
+    if not _amount_ok(pay, plan, meta):
         raise PaymentError("We couldn't find a completed payment for this link.")
     website = (meta.get("website") or "").strip()
     if not website:
         raise PaymentError("No website was entered at checkout.")
-    amount = int(((pay.get("amount_money") or {}).get("amount")) or 0)
+    amount = _money(pay.get("amount_money"))
+    back = _refund_status(pay)
     created = _parse_time(pay.get("created_at"))
     pinned = meta.get("apex_subscription_id") or ""
     if via == "invoice" and not pinned:
@@ -580,7 +712,8 @@ def get_paid_order(order_id, now=None):
             order["version"] = upd.get("version", order.get("version"))
     paid = {"order_id": order_id, "website": website, "payment_id": pay.get("id"),
             "amount": amount, "created": created, "buyer_email": pay.get("buyer_email_address") or "",
-            "refunded": _refunded(pay), "delivered": meta.get("apex_report_delivered") == "1",
+            "refunded": back["full"], "refunded_cents": back["back"], "failed_refunds": back["failed"],
+            **_outcome_fields(meta.get(OUTCOME_KEY)),
             "order_version": order.get("version"), "plan": plan,
             "customer_id": pay.get("customer_id") or order.get("customer_id") or "",
             "order_created": _parse_time(order.get("created_at")) or created,
@@ -595,14 +728,28 @@ def get_paid_order(order_id, now=None):
     return paid
 
 
+def _refund_key(paid):
+    """The same for every retry of one refund, new after Square turned one down (Square
+    answers a repeated key with the first, rejected refund)."""
+    n = int(paid.get("failed_refunds") or 0)
+    if not n:
+        return ("apex-refund-" + paid["order_id"])[:45]
+    return "apex-refund%d-" % n + hashlib.sha256(paid["order_id"].encode()).hexdigest()[:24]
+
+
 def refund(paid):
-    """Full refund. Returns 'succeeded', 'pending' or raises."""
+    """Refund what is left of the payment. Returns 'succeeded' or 'pending'. Raises
+    RefundFailed when Square says no money will move, SquareUnavailable when we can't tell
+    (press again: the same refund is never made twice)."""
     pid = paid.get("payment_id")
     if not pid or not ORDER_RE.match(pid):
         raise PaymentError("This payment can't be refunded automatically.")
-    body = {"idempotency_key": ("apex-refund-" + paid["order_id"])[:45],
+    left = int(paid["amount"]) - int(paid.get("refunded_cents") or 0)
+    if left <= 0:
+        return "succeeded"
+    body = {"idempotency_key": _refund_key(paid),
             "payment_id": pid,
-            "amount_money": {"amount": int(paid["amount"]), "currency": "USD"},
+            "amount_money": {"amount": left, "currency": "USD"},
             "reason": "Website could not be checked (automatic refund)"}
     code, out = _request("POST", "/v2/refunds", body)
     if code == 200:
@@ -610,11 +757,16 @@ def refund(paid):
         if st == "COMPLETED":
             return "succeeded"
         if st in ("FAILED", "REJECTED"):
-            raise SquareUnavailable(f"refund {st.lower()}")
+            raise RefundFailed(st.lower())
         return "pending"
     errs = _error_codes(out)
-    if "REFUND_AMOUNT_INVALID" in errs:        # already fully refunded
-        return "succeeded"
+    if code not in (401, 403, 408):            # Square said no. Is it because the money already went back?
+        got, now = _request("GET", "/v2/payments/" + urllib.parse.quote(pid))
+        if got != 200:
+            raise SquareUnavailable(f"Square answered {got}")
+        if _refunded(now.get("payment") or {}):
+            return "succeeded"
+        raise RefundFailed(",".join(sorted(x for x in errs if x)) or str(code))
     raise SquareUnavailable(f"refund failed ({code} {','.join(sorted(x for x in errs if x))})")
 
 
@@ -626,13 +778,34 @@ def _sub_public(s, now=None):
             "canceled_date": s.get("canceled_date"), "current": subscription_is_current(s, now)}
 
 
+_variation_cache = {}                  # variation id -> is it one of our monitoring plans?
+
+
+def _our_variation(vid):
+    """True for the plan variation on sale now and for every earlier one create_monitor_plan()
+    made. Square keeps subscribers on the variation they bought, so after a price change (or
+    with monitoring off sale) their variation is no longer the configured one."""
+    if not CATALOG_ID_RE.match(vid or ""):
+        return False
+    if vid == monitor_variation_id():
+        return True
+    if vid not in _variation_cache:
+        ours = False
+        code, out = _request("GET", "/v2/catalog/object/" + urllib.parse.quote(vid))
+        obj = (out.get("object") or {}) if code == 200 else {}
+        plan = (obj.get("subscription_plan_variation_data") or {}).get("subscription_plan_id") or ""
+        if obj.get("type") == "SUBSCRIPTION_PLAN_VARIATION" and CATALOG_ID_RE.match(plan):
+            code, out = _request("GET", "/v2/catalog/object/" + urllib.parse.quote(plan))
+            data = ((out.get("object") or {}).get("subscription_plan_data") or {}) if code == 200 else {}
+            ours = data.get("name") == MONITOR_PLAN_NAME
+        _variation_cache[vid] = ours
+    return _variation_cache[vid]
+
+
 def _search_subscriptions(customer_ids=None, info=None):
-    """Every subscription of OUR plan variation at OUR location (optionally for some
+    """Every subscription of OUR monitoring plans at OUR location (optionally for some
     customers), whatever its status. info["truncated"] is set when the page cap was hit."""
     _, _, loc = _cfg()
-    var = monitor_variation_id()
-    if not var:
-        return []
     filt = {"location_ids": [loc]}
     if customer_ids:
         filt["customer_ids"] = list(customer_ids)[:100]
@@ -645,7 +818,8 @@ def _search_subscriptions(customer_ids=None, info=None):
         if code != 200:
             raise SquareUnavailable(f"Square answered {code}")
         for s in out.get("subscriptions") or []:
-            if s.get("plan_variation_id") == var and s.get("location_id") == loc and ORDER_RE.match(s.get("id") or ""):
+            if (s.get("location_id") == loc and ORDER_RE.match(s.get("id") or "")
+                    and _our_variation(s.get("plan_variation_id"))):
                 subs.append(s)
         cursor = out.get("cursor")
         if not cursor:
@@ -776,7 +950,7 @@ def subscription_for_order(paid, now=None):
     order, so we pair by customer + payment time and pin the result on the order (best
     effort). An ambiguous pairing returns None and pins nothing. current: see
     subscription_is_current."""
-    if (paid or {}).get("plan") != "monitor" or not monitor_variation_id():
+    if (paid or {}).get("plan") != "monitor":
         return None
     cust = paid.get("customer_id") or ""
     if not ORDER_RE.match(cust) or not ORDER_RE.match(paid.get("order_id") or ""):
@@ -819,7 +993,7 @@ def _email_for(pay, customer_id):
 
 def monitored_sites(now=None):
     """[{"subscription_id","customer_id","order_id","website","email","state"}] for every
-    CURRENT subscription (ACTIVE and charged through today) of our plan variation at our
+    CURRENT subscription (ACTIVE and charged through today) of our monitoring plans at our
     location that pairs unambiguously with one of our monitor orders whose first payment
     covered the first-month price and was not refunded.
 
@@ -846,7 +1020,7 @@ def monitored_sites(now=None):
             if not s or not website or not subscription_is_current(s, now):
                 continue
             pay = _pay_of(o, cache) or _invoice_payment(s, cust, loc)
-            if not pay or not _amount_ok(pay, "monitor") or _refunded(pay):
+            if not pay or not _amount_ok(pay, "monitor", meta) or _refunded(pay):
                 continue
             out.append({"subscription_id": s["id"], "customer_id": cust, "order_id": o["id"],
                         "website": website, "email": _email_for(pay, cust),
@@ -857,7 +1031,7 @@ def monitored_sites(now=None):
 def cancel_subscription(subscription_id):
     """{"status": ..., "ends": "YYYY-MM-DD" | None}. Square cancels at the end of the paid
     period: the status stays ACTIVE until then and canceled_date says when it ends.
-    Refuses (PaymentError) a subscription that isn't our plan at our location."""
+    Refuses (PaymentError) a subscription that isn't one of our plans at our location."""
     if not ORDER_RE.match(subscription_id or ""):
         raise PaymentError("This subscription reference isn't valid.")
     _, _, loc = _cfg()
@@ -868,8 +1042,7 @@ def cancel_subscription(subscription_id):
     if code != 200:
         raise SquareUnavailable(f"Square answered {code}")
     s = out.get("subscription") or {}
-    var = monitor_variation_id()
-    if s.get("location_id") != loc or not var or s.get("plan_variation_id") != var:
+    if s.get("location_id") != loc or not _our_variation(s.get("plan_variation_id")):
         raise PaymentError("This subscription is not for this site.")
     if s.get("canceled_date") or s.get("status") not in ("ACTIVE", "PENDING", "PAUSED"):
         return {"status": s.get("status") or "", "ends": s.get("canceled_date")}
@@ -978,15 +1151,16 @@ def sales_summary(days=30, now=None):
     recent.sort(key=lambda r: _parse_time(r["created"]), reverse=True)
     current = [s for s in _search_subscriptions(info=info) if subscription_is_current(s, now)]
     active = [s for s in current if not s.get("canceled_date")]
-    mrr, renew = 0, None
+    mrr, renew = 0, {}
     for s in active:
         over = (s.get("price_override_money") or {}).get("amount")
         if over is not None:
             mrr += int(over)
             continue
-        if renew is None:
-            renew = _renewal_cents(monitor_variation_id())
-        mrr += renew
+        v = s.get("plan_variation_id")
+        if v not in renew:             # each subscriber pays the price of the plan they bought
+            renew[v] = _renewal_cents(v)
+        mrr += renew[v]
     return {"days": days, "orders": count, "gross_cents": gross, "refunded_cents": refunded,
             "net_cents": gross - refunded, "by_plan": by_plan,
             "active_subscriptions": len(active), "cancelling": len(current) - len(active),
@@ -1059,14 +1233,12 @@ def _customers_by_email(email):
 def find_monitor_orders(email, now=None):
     """[{order_id, website, created}] of Monthly Monitoring purchases by this email, newest
     first, with no 30-day limit: customer profiles with this email -> their subscriptions of
-    our plan variation -> the order each one pairs with. Only orders whose report link works
+    our monitoring plans -> the order each one pairs with. Only orders whose report link works
     (get_paid_order accepts them: within 30 days, or the subscription is current) are listed.
     Refunded ones are kept, so the buyer can still reach the dashboard and cancel."""
     if not EMAIL_RE.match(email or ""):
         raise PaymentError("Enter the email address you paid with.")
     _, _, loc = _cfg()
-    if not monitor_variation_id():
-        return []
     custs = _customers_by_email(email)
     if not custs:
         return []
@@ -1283,7 +1455,7 @@ def create_monitor_plan(cents=None, first_cents=None):
     seed = str(uuid.uuid4())
     plan_body = {"idempotency_key": "apex-mplan-" + seed, "object": {
         "type": "SUBSCRIPTION_PLAN", "id": "#apex-monitor-plan",
-        "subscription_plan_data": {"name": "Apex Forge Monthly Monitoring"}}}
+        "subscription_plan_data": {"name": MONITOR_PLAN_NAME}}}
     code, out = _request("POST", "/v2/catalog/object", plan_body)
     plan_id = (out.get("catalog_object") or {}).get("id") or ""
     if code != 200 or not CATALOG_ID_RE.match(plan_id):

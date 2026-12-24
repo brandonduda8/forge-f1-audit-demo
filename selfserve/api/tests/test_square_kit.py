@@ -36,6 +36,7 @@ def oid(tag):
 @pytest.fixture
 def sq(monkeypatch):
     fake = FakeSquare(page_size=3, token=TOKEN)
+    monkeypatch.setattr(pay, "_variation_cache", {})
     for k in ENV_KEYS:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("SQUARE_ACCESS_TOKEN", TOKEN)
@@ -95,7 +96,8 @@ def test_checkup_checkout_body_unchanged(sq):
     url, order_id = pay.create_checkout(SITE, "https://site.example/report.html")
     body = sq.links[-1]
     assert url.startswith(sq.base + "/checkout/") and url.endswith(order_id)
-    assert body["order"]["metadata"] == {"apex": pay.MARKER, "website": SITE}   # no plan key: a checkup
+    assert body["order"]["metadata"] == {"apex": pay.MARKER, "website": SITE,      # no plan key: a checkup
+                                         "price_cents": "2900"}
     assert body["order"]["line_items"][0]["base_price_money"] == {"amount": 2900, "currency": "USD"}
     assert body["order"]["location_id"] == LOC and "quick_pay" not in body
     assert "subscription_plan_id" not in body["checkout_options"]
@@ -105,7 +107,7 @@ def test_checkup_checkout_body_unchanged(sq):
 def test_pro_checkout_prices_and_tags_plan(sq):
     _, order_id = pay.create_checkout(SITE, "https://site.example/report.html", plan="pro")
     body = sq.links[-1]
-    assert body["order"]["metadata"] == {"apex": pay.MARKER, "website": SITE, "plan": "pro"}
+    assert body["order"]["metadata"] == {"apex": pay.MARKER, "website": SITE, "plan": "pro", "price_cents": "7900"}
     assert body["order"]["line_items"][0]["base_price_money"]["amount"] == 7900
     assert body["order"]["line_items"][0]["name"] == "Pro Checkup"
     assert sq.orders[order_id]["metadata"]["plan"] == "pro"
@@ -130,7 +132,8 @@ def test_monitor_checkout_uses_subscription_link_then_tags_order(sq, var):
     # the website + plan were written onto the link's order right away
     put_oid, put = sq.order_puts[-1]
     assert put_oid == order_id and put["order"]["version"] == 1 and put["idempotency_key"]
-    assert sq.orders[order_id]["metadata"] == {"apex": pay.MARKER, "website": SITE, "plan": "monitor"}
+    assert sq.orders[order_id]["metadata"] == {"apex": pay.MARKER, "website": SITE, "plan": "monitor",
+                                             "price_cents": "2900"}
     assert sq.link_plans[order_id] == var and url.endswith(order_id)
 
 
@@ -723,7 +726,7 @@ def test_find_monitor_orders_has_no_30_day_limit(sq, var):
 
 def test_find_monitor_orders_without_a_plan(sq):
     sq.add_customer("CUSTNOPLAN001", "a@b.example")
-    assert pay.find_monitor_orders("a@b.example") == [] and sq.customer_searches == []
+    assert pay.find_monitor_orders("a@b.example") == []
 
 
 def test_monitored_sites_skip_refunded_and_short_paid_orders(sq, var):
@@ -823,7 +826,7 @@ def test_mrr_uses_the_plans_real_price_not_env(sq, var, monkeypatch):
     var2 = sq.add_plan_variation(1900, phases=2)                    # intro plan: renews at its last phase
     monkeypatch.setenv("SQUARE_MONITOR_PLAN_VARIATION_ID", var2)
     sq.subscribe("sub-mrr-000003", "CUSTMRR000003", variation=var2)
-    assert pay.sales_summary()["mrr_cents"] == 1900
+    assert pay.sales_summary()["mrr_cents"] == 2900 + 1200 + 1900    # earlier subscribers still pay, so still count
     monkeypatch.setenv("SQUARE_MONITOR_PLAN_VARIATION_ID", var)
     sq.catalog[var]["subscription_plan_variation_data"]["phases"] = []
     with pytest.raises(pay.SquareUnavailable, match="price"):

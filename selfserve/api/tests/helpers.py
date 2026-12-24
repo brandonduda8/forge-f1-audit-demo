@@ -96,7 +96,9 @@ class FakeSquare:
     UpdateOrder behaves like Square's: the version must match (else VERSION_MISMATCH), an
     idempotency key reused with the same body replays the first answer and with a different
     body is refused (IDEMPOTENCY_KEY_REUSED), and metadata holds at most 10 keys of <= 60
-    chars with values of <= 255 chars. fail_paths = {path prefix: status} makes any matching
+    chars with values of <= 255 chars. A paid payment-link order stays OPEN (Square staff, Aug 2026)
+    and an order that is COMPLETED or CANCELED refuses UpdateOrder, as Square's reference says.
+    A refund that is REJECTED or FAILED returns no money. fail_paths = {path prefix: status} makes any matching
     request answer that status (e.g. 500). Loopback only; never talks to Square."""
 
     def __init__(self, page_size=4, refund_status="PENDING", token=None):
@@ -124,6 +126,7 @@ class FakeSquare:
         self.customer_searches = []
         self._order_put_keys = {}  # idempotency key -> (body json, response)
         self._refund_by_key = {}
+        self.refund_rows = {}      # refund id -> refund (GetPaymentRefund)
         self._n = 0
         fake = self
 
@@ -185,6 +188,9 @@ class FakeSquare:
                 if path.startswith("/v2/payments/"):
                     p = fake.payments.get(tail)
                     return self._send(200, {"payment": p}) if p else self._missing()
+                if path.startswith("/v2/refunds/"):
+                    x = fake.refund_rows.get(tail)
+                    return self._send(200, {"refund": x}) if x else self._missing()
                 if path.startswith("/v2/catalog/object/"):
                     o = fake.catalog.get(tail)
                     return self._send(200, {"object": o}) if o else self._missing()
@@ -217,7 +223,7 @@ class FakeSquare:
                     o = fake.orders.get(oid)
                     if not o:
                         return self._missing()
-                    if fake.fail_order_put:
+                    if fake.fail_order_put or o.get("state") in ("COMPLETED", "CANCELED"):
                         return self._bad("BAD_REQUEST", "order can't be updated")
                     key = body.get("idempotency_key") or ""
                     raw = json.dumps(body, sort_keys=True)
@@ -359,16 +365,45 @@ class FakeSquare:
                 p = fake.payments.get(body.get("payment_id"))
                 if not p:
                     return self._missing()
-                if p.get("refund_ids"):
+                money = dict(body.get("amount_money") or {})
+                if fake.live_refunds(p) + int(money.get("amount") or 0) > p["amount_money"]["amount"]:
                     return self._bad("REFUND_AMOUNT_INVALID")
-                r = {"id": "R%d" % len(fake._refund_by_key), "status": fake.refund_status,
-                     "payment_id": p["id"], "amount_money": body.get("amount_money")}
+                r = fake.add_refund(p, money, fake.refund_status)
                 fake._refund_by_key[key] = r
-                p["refund_ids"] = [r["id"]]
-                p["refunded_money"] = dict(body.get("amount_money") or {})
                 return self._send(200, {"refund": r})
 
         self.srv, self.base = serve(H)
+
+    def add_refund(self, payment, money, status):
+        self._n += 1
+        r = {"id": "RFND%016d" % self._n, "status": status, "payment_id": payment["id"], "amount_money": money}
+        self.refund_rows[r["id"]] = r
+        payment.setdefault("refund_ids", []).append(r["id"])
+        self._total_refunds(payment)
+        return r
+
+    def _total_refunds(self, payment):
+        """refunded_money holds money that really went back; a PENDING refund isn't in it yet."""
+        rows = [self.refund_rows[i] for i in payment.get("refund_ids") or []]
+        done = sum(r["amount_money"]["amount"] for r in rows if r["status"] == "COMPLETED")
+        payment.pop("refunded_money", None)
+        if done:
+            payment["refunded_money"] = {"amount": done, "currency": "USD"}
+
+    def live_refunds(self, payment):
+        """Cents refunded or on their way back."""
+        return sum(self.refund_rows[i]["amount_money"]["amount"] for i in payment.get("refund_ids") or []
+                   if self.refund_rows[i]["status"] not in ("REJECTED", "FAILED"))
+
+    def settle_refund(self, order_id, status):
+        """Square finished with the order's newest refund: COMPLETED or FAILED."""
+        p = self.payments["PAY" + order_id[-20:]]
+        self.refund_rows[p["refund_ids"][-1]]["status"] = status
+        self._total_refunds(p)
+
+    def refund_part(self, order_id, cents):
+        """The owner sends some money back from the Square Dashboard."""
+        return self.add_refund(self.payments["PAY" + order_id[-20:]], {"amount": cents, "currency": "USD"}, "COMPLETED")
 
     def _search_orders(self, body):
         locs = body.get("location_ids") or []
@@ -426,12 +461,11 @@ class FakeSquare:
             self.payments[pid]["customer_id"] = customer_id
             o["customer_id"] = customer_id
         if refund_cents:
-            self.payments[pid]["refunded_money"] = {"amount": refund_cents, "currency": currency}
-            self.payments[pid]["refund_ids"] = ["RF" + pid]
+            self.add_refund(self.payments[pid], {"amount": refund_cents, "currency": currency}, "COMPLETED")
         o["tenders"] = [{"id": "T" + pid, "payment_id": pid, "type": "CARD"}]
         if paid:
-            o["state"] = "COMPLETED"
-            o["closed_at"] = o["updated_at"] = _iso(ts)
+            o["state"] = "OPEN"            # a payment-link order never moves to COMPLETED by itself
+            o["updated_at"] = _iso(ts)
         return pid
 
     def bump_version(self, order_id):

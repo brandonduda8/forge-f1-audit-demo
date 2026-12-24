@@ -97,8 +97,14 @@ class FakePay:
     def _state(self, oid):
         return dict(self.state.get(oid) or {"last": None, "month": None, "failing": [], "not_measured": []})
 
-    def mark_delivered(self, paid):
+    def claim_delivery(self, paid):
         self.orders[paid["order_id"]]["delivered"] = True
+        return "ok"
+
+    def claim_refund(self, paid):
+        return "taken" if self.orders[paid["order_id"]].get("delivered") else "ok"
+
+    def release_refund(self, paid):
         return True
 
     def set_monitor_state(self, paid, *, last, month, failing, not_measured):
@@ -178,7 +184,7 @@ class FakePay:
         return None, None
 
     def install(self, monkeypatch):
-        for name in ("get_paid_order", "mark_delivered", "create_checkout", "public_plans",
+        for name in ("get_paid_order", "claim_delivery", "claim_refund", "release_refund", "create_checkout", "public_plans",
                      "subscription_for_order", "cancel_subscription", "monitored_sites", "sales_summary",
                      "verify_webhook", "event_kind", "set_monitor_state", "mark_ready_mailed", "plan_info",
                      "refund", "find_orders", "find_monitor_orders"):

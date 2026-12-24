@@ -56,6 +56,7 @@ import tempfile
 import threading
 import time
 from collections import OrderedDict, defaultdict, deque
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -87,7 +88,8 @@ _reports = OrderedDict()        # order_id -> {"at", "result"}
 _pdfs = OrderedDict()           # order_id -> bytes
 _fatal = {}                     # order_id -> time the paid run could not reach the site
 _hits = defaultdict(deque)      # rate-limit key -> deque of timestamps
-_inflight = {}                  # order_id -> lock, so parallel loads share one run
+_inflight = {}                  # order_id -> [lock, users]: one report or refund at a time per order
+_unrecorded = OrderedDict()     # order_id -> {"at", "result"}: finished, not yet recorded with Square
 _counters = {"free_checks": 0, "checkouts_started": 0, "reports_delivered": 0}   # since this process started
 _refunded = OrderedDict()       # order_id -> time: refunded here, never cache a report for it again
 _not_ours = OrderedDict()       # order_id -> time: a webhook for a payment that isn't an Apex order
@@ -97,6 +99,8 @@ _paid_waiting = 0               # buyers waiting for a paid worker (monitoring w
 MAX_CACHE = 500
 NOT_OURS_S = 600                # ignore repeated webhooks for a non-Apex order this long
 BACKGROUND_WAIT_S = 900         # how long a monitoring scan waits for a free paid worker
+REFUND_WAIT_S = 5               # how long a refund waits for a report that is being built
+UNRECORDED_S = 6 * 3600         # keep a finished report this long while Square can't record it
 
 def _env_int(name, default):
     try:
@@ -292,6 +296,28 @@ def _is_refunded(sid):
 
 
 REFUNDED_MSG = "This payment was refunded, so this report link no longer works."
+REFUND_STARTED_MSG = ("A refund was started for this payment but hasn't finished. Press the refund button to finish it.")
+DELIVERED_MSG = "Your report was delivered, so there is no automatic refund."
+
+
+@contextmanager
+def order_lock(sid, timeout=-1):
+    """One report or refund at a time per order in this server; yields False when it is still
+    taken after `timeout` seconds. (Between two servers, Square's order decides: see
+    square_api.claim_delivery and claim_refund.)"""
+    with _lock:
+        entry = _inflight.setdefault(sid, [threading.Lock(), 0])
+        entry[1] += 1
+    got = entry[0].acquire(timeout=timeout)
+    try:
+        yield got
+    finally:
+        if got:
+            entry[0].release()
+        with _lock:
+            entry[1] -= 1
+            if entry[1] == 0 and _inflight.get(sid) is entry:
+                del _inflight[sid]
 
 
 def paid_result(sid, ip="-", trusted=False):
@@ -300,9 +326,7 @@ def paid_result(sid, ip="-", trusted=False):
     hit = _cached(sid)
     if hit:
         return 200, public_report(sid, hit["result"], hit.get("plan"))
-    with _lock:
-        lk = _inflight.setdefault(sid, threading.Lock())
-    with lk:                     # a second tab waits for the first run instead of starting another
+    with order_lock(sid):        # a second tab waits for the first run instead of starting another
         hit = _cached(sid)
         if hit:
             return 200, public_report(sid, hit["result"], hit.get("plan"))
@@ -322,6 +346,12 @@ def _paid_run(sid, ip, trusted=False):
         _remember(_refunded, sid)
         _forget(sid)
         return 402, {"ok": False, "error": REFUNDED_MSG}
+    if sess.get("refund_started"):
+        return 422, {"ok": False, "error": REFUND_STARTED_MSG, "refundable": True, "site": site_host(sess["website"])}
+    with _lock:
+        held = _unrecorded.get(sid)
+    if held and time.time() - held["at"] < UNRECORDED_S:
+        return _hand_over(sid, sess, held["result"])
     if not allow("paid-session", sid):
         return 429, {"ok": False, "error": "This report was just run several times. Try again in an hour."}
     res = run_checkup(PLAN_MODE[plan_of(sess)], sess["website"])
@@ -337,11 +367,29 @@ def _paid_run(sid, ip, trusted=False):
         return 503, {"ok": False, "error": res.get("error", "The check failed. Try again in a minute.")}
     with _lock:
         _fatal.pop(sid, None)
-    if _is_refunded(sid):            # refunded while the check ran
-        return 402, {"ok": False, "error": REFUNDED_MSG}
+    return _hand_over(sid, sess, res)
+
+
+def _hand_over(sid, sess, res):
+    """The check is finished: record the delivery with Square, then give the buyer the report.
+    The order matters. Once Square has the delivery no refund can start, and once Square has
+    a refund this refuses, so nobody ends up with both."""
     first = not sess.get("delivered")
-    if first and not pay.mark_delivered(sess):
-        sys.stderr.write("warning: could not record report delivery on the payment\n")
+    if first:
+        try:
+            claim = pay.claim_delivery(sess)
+        except pay.SquareUnavailable:
+            _cache_put(_unrecorded, sid, {"at": time.time(), "result": res})
+            return 503, {"ok": False, "error": "Your report is ready, but we couldn't reach the payment system to "
+                                              "record it. Try again in a minute."}
+        if claim == "taken":         # a refund was started while the check ran
+            with _lock:
+                _unrecorded.pop(sid, None)
+            return 402, {"ok": False, "error": "A refund was started for this payment, so there is no report."}
+        if claim == "refused":       # they paid: the missing mark is our problem, not theirs
+            sys.stderr.write("warning: could not record report delivery on the payment\n")
+    with _lock:
+        _unrecorded.pop(sid, None)
     plan = plan_of(sess)
     _cache_put(_reports, sid, {"at": time.time(), "result": res, "plan": plan})
     bump("reports_delivered")
@@ -387,6 +435,15 @@ def record_scan(sid, res, source, plan="checkup"):
 def do_refund(sid):
     if not allow("refund-session", sid):
         return 429, {"ok": False, "error": "Too many refund attempts. Try again in an hour."}
+    with order_lock(sid, timeout=REFUND_WAIT_S) as mine:
+        if not mine:
+            return 409, {"ok": False, "error": "Your website is being checked right now. Wait a minute, then reload "
+                                              "this page: you'll get your report, or you can press refund again."}
+        return _refund(sid)
+
+
+def _refund(sid):
+    """The caller holds the order's lock, so no report is being built here meanwhile."""
     try:
         sess = pay.get_paid_order(sid)
     except pay.PaymentError as e:
@@ -399,10 +456,10 @@ def do_refund(sid):
         return 200, {"ok": True, "status": "succeeded"}
     with _lock:
         failed_at = _fatal.get(sid)
-        have_report = sid in _reports
+        have_report = sid in _reports or sid in _unrecorded
     if have_report or sess.get("delivered"):
-        return 409, {"ok": False, "error": "Your report was delivered, so there is no automatic refund."}
-    if not failed_at:
+        return 409, {"ok": False, "error": DELIVERED_MSG}
+    if not failed_at and not sess.get("refund_started"):
         # e.g. the server restarted: confirm the site is still unreachable first
         res = run_checkup("light", sess["website"], pool="paid")
         if res.get("busy"):
@@ -411,15 +468,27 @@ def do_refund(sid):
             return 409, {"ok": False, "error": "Your website can be reached now. Reload this page to get your report."}
         if not (res.get("fatal") or res.get("input_error")):
             return 503, {"ok": False, "error": "We couldn't confirm the problem just now. Try again in a minute."}
+    try:
+        claim = pay.claim_refund(sess)       # from here on no server can hand over the report
+    except pay.SquareUnavailable:
+        return 503, {"ok": False, "error": "We couldn't reach the payment system. Try again in a minute."}
+    if claim == "taken":
+        return 409, {"ok": False, "error": DELIVERED_MSG}
+    if claim == "refused":                   # their site can't be checked, so they still get their money
+        sys.stderr.write("warning: could not record the refund on the order\n")
     if plan_of(sess) == "monitor":
         stopped = _stop_renewal(sess)
         if stopped is not None:
+            pay.release_refund(sess)
             return stopped
     try:
         status = pay.refund(sess)
-    except pay.PaymentError as e:
-        return 402, {"ok": False, "error": str(e)}
-    except pay.SquareUnavailable:
+    except (pay.PaymentError, pay.RefundFailed) as e:       # no money moved, and none will
+        sys.stderr.write(f"refund turned down: {type(e).__name__}\n")
+        pay.release_refund(sess)
+        return 502, {"ok": False, "error": "Square turned the refund down, so no money has moved. Try once more. If it "
+                                          "happens again, write to us and we'll refund you by hand."}
+    except pay.SquareUnavailable:            # it may or may not have gone through: keep the claim
         return 503, {"ok": False, "error": "The refund didn't go through just now. Try again in a minute."}
     _remember(_refunded, sid)
     _forget(sid)
@@ -449,6 +518,7 @@ def _forget(sid):
         _reports.pop(sid, None)
         _pdfs.pop(sid, None)
         _fatal.pop(sid, None)
+        _unrecorded.pop(sid, None)
 
 
 def site_key(raw):
