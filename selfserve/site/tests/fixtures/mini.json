@@ -1,5 +1,5 @@
 {"ok": true, "site": "roof.example", "score": 62, "grade": "C", "failing": 9, "passed": 12, "not_measured": 17,
  "measured_at": "2026-11-26T10:00:00+00:00",
- "top": [{"severity": "CRITICAL", "title": "Your website is slow to answer"}, {"severity": "MAJOR", "title": "People can't tap your number to call"}, {"severity": "MINOR", "title": "Google has no list of your pages"}],
+ "top": [{"severity": "CRITICAL", "title": "Your website is slow to answer"}, {"severity": "MAJOR", "title": "Your phone number isn't a call link"}, {"severity": "MINOR", "title": "Google has no list of your pages"}],
  "sections": [{"name": "Accessibility", "score": 60, "failing": 2, "top": {"severity": "MAJOR", "title": "Pictures have no description for blind visitors"}},
               {"name": "Security and email trust", "score": 50, "failing": 3, "top": {"severity": "MAJOR", "title": "No rule against fake email in your name (DMARC)"}}]}

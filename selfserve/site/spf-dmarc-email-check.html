@@ -50,7 +50,7 @@
     <div class="wrap">
       <h2 id="h-checks">What it checks</h2>
       <ul class="checklist">
-        <li><strong>SPF, the list of who may send your email.</strong> We look for it, check that there is only one, and check that it doesn't let everyone in (+all or ?all).</li>
+        <li><strong>SPF, the list of who may send your email.</strong> We look for it, check that there is only one, and check that it ends in a clear rule for everyone else (~all or -all).</li>
         <li><strong>DMARC, the rule for fake email.</strong> We look for it and read what it asks for. A rule set to &ldquo;none&rdquo; only watches. &ldquo;Quarantine&rdquo; asks for fake email to go to spam, and &ldquo;reject&rdquo; asks for it to be turned away.</li>
         <li><strong>DKIM, the signature on your email</strong> (full report only). We look under eight names that email providers often use.</li>
       </ul>
@@ -76,9 +76,9 @@
       <h2 id="h-faq">Questions</h2>
       <dl class="faq">
         <dt>What is SPF?</dt>
-        <dd>A public list of who may send email for your website name. Without it, it is easier to send email in your name, and your own email may land in spam.</dd>
+        <dd>A public list of who may send email for your website name. Mail services use it to check who really sent an email. The list alone does not stop fake email that shows your address. That also takes DMARC.</dd>
         <dt>What is DMARC?</dt>
-        <dd>A public rule that tells mail services what to do with fake email in your name: nothing (none), send it to spam (quarantine) or turn it away (reject).</dd>
+        <dd>A public rule that tells mail services what to do with fake email in your name: nothing (none), send it to spam (quarantine) or turn it away (reject). It works for your exact name only. It does nothing about names that just look like yours.</dd>
         <dt>Where do I add these?</dt>
         <dd>In the domain settings (DNS) of the company where you bought your website name, or of your web host. Your email provider gives you the exact text. The full report has the steps.</dd>
         <dt>Do you read my email?</dt>
