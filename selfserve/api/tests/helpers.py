@@ -72,8 +72,12 @@ class _Quiet(http.server.SimpleHTTPRequestHandler):
         return super().do_GET()
 
 
+class Busy(http.server.ThreadingHTTPServer):
+    request_queue_size = 128   # Python's 5 turns connections away when a test asks many things at once
+
+
 def serve(handler):
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    srv = Busy(("127.0.0.1", 0), handler)
     srv.daemon_threads = True
     srv.seen = []              # (method, path) of every request, for tests
     threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
