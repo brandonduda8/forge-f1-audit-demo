@@ -23,6 +23,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mailer  # noqa: E402
 import square_api as pay  # noqa: E402
+import vault  # noqa: E402
 
 
 def _money(c):
@@ -52,9 +53,24 @@ def _mail_rows():
                      "SMTP_PASSWORD and MAIL_FROM")]
 
 
+def _store_rows():
+    """Can finished reports be saved where they last?"""
+    level = "FAIL" if pay.env_name() == "production" else "WARN"
+    if not vault.chosen():
+        half = vault.kind() == "s3"
+        return [("FAIL" if half else level, ("REPORT_STORE is s3, but an S3_ setting is missing or looks wrong" if half else
+                 "REPORT_STORE is not set, so finished reports are lost when the server restarts")
+                 + (", so nothing is on sale" if level == "FAIL" else ""))]
+    if vault.kind() == "disk":
+        return [("WARN", "finished reports are saved on the server's own disk; Render's free plan wipes that")]
+    if vault.works():
+        return [("OK", "finished reports can be saved, read back and deleted")]
+    return [("FAIL", "the storage doesn't take a test file; check the S3_ settings and what the key may do")]
+
+
 def cmd_doctor(_args, out):
     try:
-        rows = pay.check_setup() + _mail_rows()
+        rows = pay.check_setup() + _mail_rows() + _store_rows()
     except Exception as e:                     # check_setup never raises; this is a last guard
         rows = [("FAIL", f"the check stopped unexpectedly ({type(e).__name__})")]
     for status, msg in rows:
@@ -71,8 +87,9 @@ def cmd_plans(_args, out):
         state = ("   (hidden: SQUARE_MONITOR_PLAN_VARIATION_ID is not set)" if not p["available"] else
                  "   (hidden until buyer emails work)" if p["id"] == "monitor" and not mailer.works() else "")
         print(f"{p['id']:<8} {price:<16} {p['label']}{state}", file=out)
-    if pay.env_name() == "production" and not (pay.webhook_ready() and mailer.owner() and mailer.works()):
-        print("NOTE nothing is on sale yet: buyer emails and the webhook must both work first "
+    if pay.env_name() == "production" and not (
+            pay.webhook_ready() and mailer.owner() and mailer.works() and vault.chosen() and vault.works()):
+        print("NOTE nothing is on sale yet: buyer emails, the webhook and saving reports must work first "
               "(as seen from this terminal's settings)", file=out)
     return 0
 
