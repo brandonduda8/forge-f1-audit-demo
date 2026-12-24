@@ -58,6 +58,9 @@ def fresh_server():
                   server._prewarming, server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
+        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None)     # no sweep unless a test asks
+        server._status.clear()
+    server.mailer._alerted.clear()
     server.jobs.clear()
 
 
@@ -625,32 +628,46 @@ def test_monthly_recheck_never_hands_a_report_to_a_refund_in_progress(sq, site, 
     assert code == 422 and "report" not in body
 
 
-@pytest.mark.parametrize("status", [401, 403, 409, 500])
-def test_a_report_square_will_not_record_is_held_then_handed_over_then_recorded(sq, site, api, monkeypatch, status):
-    """For example a token without permission to update orders. The buyer waits a moment, not for ever."""
+@pytest.mark.parametrize("status", [401, 409, 500])
+def test_a_report_square_cannot_record_is_held_and_never_refunded_too(sq, site, api, status):
+    """Handing it over unrecorded would make the order look refundable after a restart."""
     o = oid("NOWRITE%d" % status)
     sq.add(o, SITE)
     real = pay._request
 
     def no_writes(method, path, body=None):
-        return (status, {"errors": [{"code": "FORBIDDEN"}]}) if method == "PUT" else real(method, path, body)
+        return (status, {"errors": [{"code": "OOPS"}]}) if method == "PUT" else real(method, path, body)
     pay._request = no_writes
-    later = []
-    monkeypatch.setattr(server.jobs, "later", lambda key, fn, delays: later.append((key, fn)))
     try:
-        code, body = report(api, o)
-        assert code == 503 and "ready" in body["error"]
+        for _ in range(3):
+            code, body = report(api, o)
+            assert code == 503 and "ready" in body["error"] and "report" not in body
         site.up = False
         assert refund(api, o)[0] == 409                    # it's ready: not refundable either
-        monkeypatch.setattr(server, "HOLD_S", 0)
-        assert report(api, o)[0] == 200
-        assert refund(api, o)[0] == 409
+        fresh_server()
+        assert refund(api, o)[0] == 503 and refunded_money(sq, o) == 0
     finally:
         pay._request = real
-    [(key, fn)] = [x for x in later if x[0].startswith("deliver:")]
-    assert fn() is not False and outcome(sq, o) == "1"     # recorded as soon as Square lets us
-    fresh_server()
-    assert refund(api, o)[0] == 409 and refunded_money(sq, o) == 0
+    site.up = True
+    assert report(api, o)[0] == 200 and outcome(sq, o) == "1"      # as soon as Square lets us
+
+
+@pytest.mark.parametrize("status", [400, 403])
+def test_when_square_plainly_refuses_to_record_the_buyer_still_gets_the_report(sq, site, api, status, capsys):
+    """It would refuse the refund mark too, so the refund is a person's job and nobody gets both."""
+    o = oid("REFUSED%d" % status)
+    sq.add(o, SITE)
+    real = pay._request
+    pay._request = lambda m, p, b=None: (status, {"errors": [{"code": "FORBIDDEN"}]}) if m == "PUT" else real(m, p, b)
+    try:
+        assert report(api, o)[0] == 200
+        assert "ALERT a report was handed over that Square won't let us record" in capsys.readouterr().err
+        fresh_server()
+        site.up = False
+        code, body = refund(api, o)
+        assert code == 409 and "by hand" in body["error"] and refunded_money(sq, o) == 0
+    finally:
+        pay._request = real
 
 
 def test_a_report_nobody_opened_is_not_delivered(sq, site, api):

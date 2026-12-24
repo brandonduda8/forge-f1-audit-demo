@@ -1,0 +1,48 @@
+name: apex-watch
+# Asks the live checkup every 30 minutes whether someone who pays now gets what they pay for:
+# Square, buyer emails, the checker, the PDF maker, and nobody left waiting. When it isn't, this
+# run fails and GitHub emails the repository's owner. It works from outside, so it also notices
+# when the whole server is gone, which the server itself can't tell anyone.
+# The same visit keeps the free server awake and starts its sweep for unserved buyers.
+# Does nothing until this repository secret exists:
+#   APEX_API_BASE    e.g. https://apex-checkup-api.onrender.com  (https only)
+# Optional secret:
+#   APEX_SITE_ORIGIN the website's own address; its home page is then checked too
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+permissions: {}
+concurrency:
+  group: apex-watch
+  cancel-in-progress: false
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      APEX_API_BASE: ${{ secrets.APEX_API_BASE }}
+      APEX_SITE_ORIGIN: ${{ secrets.APEX_SITE_ORIGIN }}
+    steps:
+      - name: Look at the live checkup
+        run: |
+          set -u
+          if [ -z "${APEX_API_BASE:-}" ]; then echo "APEX_API_BASE is not set: nothing to do."; exit 0; fi
+          for a in "$APEX_API_BASE" "${APEX_SITE_ORIGIN:-https://}"; do
+            case "$a" in https://*) ;; *) echo "The addresses must start with https://"; exit 1 ;; esac
+          done
+          api="${APEX_API_BASE%/}"
+          # five looks, two minutes apart: a sleeping server, a redeploy or a hiccup is no alarm
+          for i in 1 2 3 4 5; do
+            code=$(curl -sS -m 90 -o "$RUNNER_TEMP/state" -w '%{http_code}' "$api/health?deep=1" || echo 000)
+            site=200
+            if [ -n "${APEX_SITE_ORIGIN:-}" ]; then
+              site=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' "${APEX_SITE_ORIGIN%/}/" || echo 000)
+            fi
+            if [ "$code" = 200 ] && [ "$site" = 200 ]; then echo "Everything works."; exit 0; fi
+            echo "Look $i: API answered $code, website answered $site"
+            head -c 600 "$RUNNER_TEMP/state" 2>/dev/null | tr -cd '[:print:]'; echo
+            if [ "$i" != 5 ]; then sleep 120; fi
+          done
+          echo "::error::The checkup is not working. The part that says false above is the one to look at (selfserve/RUNBOOK.md)."
+          exit 1

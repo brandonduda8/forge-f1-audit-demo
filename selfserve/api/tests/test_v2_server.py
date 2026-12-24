@@ -209,6 +209,7 @@ def _quick(monkeypatch):
                   server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
+        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None)     # no sweep unless a test asks
     server.jobs.clear()
     yield
 
@@ -1461,6 +1462,14 @@ def test_a_mail_server_that_drips_forever_is_cut_off(api, smtp, real_money, monk
     assert got == [False] * 20 and time.time() - t0 < 5
 
 
+def test_the_owners_stop_button(api, smtp, real_money, monkeypatch):
+    assert on_sale(api)[1] == 200
+    monkeypatch.setenv("SELLING", "off")
+    assert on_sale(api) == ([], 503)
+    monkeypatch.setenv("SQUARE_ENV", "sandbox")
+    assert on_sale(api) == ([], 503)
+
+
 def test_many_visitors_cause_one_mail_check(smtp):
     smtp.commands.clear()
     ts = [threading.Thread(target=mailer.works) for _ in range(12)]
@@ -1486,6 +1495,10 @@ def quick_retries(monkeypatch):
 
 def paid(api, oid=OID_PRO):
     assert hook(api["base"], {"type": "payment.updated", "order_id": oid})[0] == 200
+
+
+def buyers(box):
+    return [m["Subject"] for m in box if m["To"].startswith("buyer")]
 
 
 def subjects(box):
@@ -1544,7 +1557,7 @@ def test_a_buyer_who_left_hears_from_us_when_the_check_fails(api, capture_mail, 
     paid(api)                                                     # Square sends several notices per payment
     assert wait_for(lambda: capture_mail)
     time.sleep(0.4)
-    assert subjects(capture_mail) == ["We couldn't finish the check of pro.example yet"] and state["tries"] == ["pro"] * 3
+    assert buyers(capture_mail) == ["We couldn't finish the check of pro.example yet"] and state["tries"] == ["pro"] * 3
     m = capture_mail[0]
     assert m["To"] == "buyer-ppp@example.com" and ORIGIN + "/report.html?order_id=" + OID_PRO in m.get_content()
     paid(api)

@@ -63,8 +63,12 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   `APEX_ADMIN_TOKEN` (the same owner password). The daily `apex-monitor` workflow then wakes the server and
   re-checks each monitored site once its last check is 25+ days old. Without the secrets it does nothing.
   You can also press **Run monitoring now** on the owner page.
+- **Watching**: the same `APEX_API_BASE` secret switches on `apex-watch`. Every 30 minutes it asks the server whether
+  payments, emails, the checker and the PDF work and whether anyone who paid is still waiting. If not, GitHub emails you.
+  Add `APEX_SITE_ORIGIN` (the website's address) as a secret too, so it also looks at the site itself. What to do when it
+  mails you is in `RUNBOOK.md`.
 - GitHub pauses scheduled workflows on a public repo after 60 days with no commits. If that happens, open
-  **Actions → apex-monitor → Enable workflow**, or press **Run monitoring now** on the owner page.
+  **Actions**, pick `apex-monitor` and `apex-watch`, and press **Enable workflow**, or press **Run monitoring now** on the owner page.
 
 ## 6. Go live — this is the publish moment
 1. Developer Console → **Production**: copy the production token and location id into Render, set
