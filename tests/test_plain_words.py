@@ -55,6 +55,9 @@ def test_every_finding_has_steps_a_message_and_a_time():
         assert ask.endswith(".") and '"' not in ask, (key, "one message, ready to send")
         assert ap.effort_minutes(effort) <= 240, key
         assert not problems(" ".join((title + ".", steps, ask, effort)), key)
+    for (_s, title, _e, _f), d in [(ap.FIXES[c], c) for c in ("4.3", "4.5", "4.6", "5.2", "6.1", "6.2", "6.5")]:
+        assert title.startswith("We didn't spot"), d
+    assert set(ap.HEADER_DOES) == set(f1_trust.OTHER_HEADERS) and not problems(" ".join(ap.HEADER_DOES.values()) + " " + ap.SUGGESTION_LINE + ap.NO_COST)
     assert set(ap.IMPACT) == set(ap.LABELS) == set(ap.FIXES) == set(ap.LOOK)
     for table in (ap.IMPACT, ap.LABELS, ap.GRADE_LINES, ap.CAT_LINES, ap.SECTION_LINES, ap.SEVERITY_WORDS):
         for k, text in table.items():
@@ -159,7 +162,7 @@ def _all_said():
                 ev["kind"] = {"id": kind}
             d = ap.score(ev)["check_scores"][cid]
             full = d["why"]
-            if d["score"] is not None and d["score"] < 1:
+            if d.get("suggest") or (d["score"] is not None and d["score"] < 1):
                 sev, title, effort, fix, why = ap.advice(cid, d)
                 full = finding_text({"title": title, "measured": d["why"], "why": why, "fix": fix, "effort": effort})
                 assert ap.split_todo(fix)[1], (cid, kind, "a message to send")
@@ -170,7 +173,9 @@ def _all_said():
 def test_every_sentence_the_scorers_can_say():
     said = _all_said()
     assert {c for c, *_ in said} == set(ap.FIXES)
-    assert {c for c, _k, s, *_ in said if s is not None and s < 1} >= set(ap.FIXES) - {"8.7"}
+    wordings = {"4.3", "4.5", "4.6", "5.2", "6.1", "6.5"}                                   # these can only be suggestions
+    assert {c for c, _k, s, *_ in said if s is not None and s < 1} == set(ap.FIXES) - {"8.7"} - wordings
+    assert {c for c, _k, s, _w, full in said if s is None and "We didn't spot" in full} >= wordings | {"6.2"}
     bad = [p for cid, _k, _s, _w, full in said for p in problems(full, cid)]
     assert not bad, "\n".join(dict.fromkeys(bad))
     for cid, _k, _s, why, _f in said:
@@ -273,9 +278,10 @@ def test_the_report_starts_with_the_grade_and_what_to_do_first(runs):
     assert at == sorted(at) and "once, from one place" in md[:600] and "No person looked at it" in md[:600]
     first = md[md.index("## DO THESE 3"):md.index("## SCORE BY AREA")]
     picked = re.findall(r"^\*\*\d\. (.+?)\*\* \((Urgent|Important|Small fix)\. ", first, re.M)
-    flags = {f["title"]: f for f in runs["bare"].flags.values()}
+    flags = {f["title"]: f for f in runs["bare"].flags.values() if not f.get("suggestion")}
     order = [(ap.PAGE_SEV_RANK[flags[t]["severity"]], ap.effort_minutes(flags[t]["effort"])) for t, _s in picked]
     everything = sorted((ap.PAGE_SEV_RANK[f["severity"]], ap.effort_minutes(f["effort"])) for f in flags.values())
+    assert "We didn't spot" not in first and md.index("## WORTH A LOOK") > md.index("## WHAT TO FIX")
     assert len(picked) == 3 and order == everything[:3], "the most important, and of those the quickest"
     assert not re.search(r"\b(CRITICAL|MAJOR|MINOR)\b", md)
 
@@ -290,7 +296,7 @@ def test_a_private_file_open_to_everyone_is_among_the_first_things():
 def test_the_page_and_the_pdf_use_the_same_words():
     js = open(os.path.join(ROOT, "selfserve", "site", "report.js"), encoding="utf-8").read()
     common = open(os.path.join(ROOT, "selfserve", "site", "common.js"), encoding="utf-8").read()
-    for line in list(ap.GRADE_LINES.values()) + list(ap.SECTION_LINES.values()) + [ap.SEVERITY_LINE, f'" {ap.ASK}"']:
+    for line in list(ap.GRADE_LINES.values()) + list(ap.SECTION_LINES.values()) + [ap.SEVERITY_LINE, ap.SUGGESTION_LINE, f'"{ap.SUGGESTION_WORD}"', f'" {ap.ASK}"']:
         assert line in js, line
     for word in ap.SEVERITY_WORDS.values():
         assert f'"{word}"' in common, word
@@ -333,9 +339,9 @@ EVIL_SITE["/evil"] = page(_q(NASTY[2]), "d", f"<h1>x</h1><p>{_q(_attack)}</p>").
 EVIL_SITE["/more"] = page(_q(NASTY[7]), "", "<p>x</p>", lang=_q(NASTY[0]))
 
 HEADINGS = re.compile(r"^(# Website report by Apex Forge|## (YOUR GRADE: [A-F] \(\d+ out of 100\)|NO GRADE THIS TIME|DO THESE \d THINGS FIRST|DO THIS FIRST|SCORE BY AREA|"
-                      r"WHAT TO FIX, MOST IMPORTANT FIRST|NOTHING TO FIX IN YOUR GRADE|WHAT IS ALREADY FINE|WHAT WE COULD NOT CHECK|WHAT TO DO NEXT|"
+                      r"WHAT TO FIX, MOST IMPORTANT FIRST|WORTH A LOOK \(costs nothing in your grade\)|NOTHING TO FIX IN YOUR GRADE|WHAT IS ALREADY FINE|WHAT WE COULD NOT CHECK|WHAT TO DO NEXT|"
                       r"(ACCESSIBILITY|SECURITY AND EMAIL TRUST): (\d+ of 100|not checked) \(not part of the grade\)|PAGES CHECKED \(not part of the grade\))|"
-                      r"### (\d+\. .+ \((Urgent|Important|Small fix)\)|Page \d: /\S*))$")
+                      r"### (\d+\. .+ \((Urgent|Important|Small fix|Suggestion)\)|Page \d: /\S*))$")
 
 
 def forged(md):

@@ -431,7 +431,7 @@ def test_light_stays_three_requests_and_full_has_no_pages(pro_site):
     _srv, base, _d = pro_site
     light = run_runner("light", base + "/")
     assert light["requests_made"] == 3 and "report" not in light and "pages" not in light
-    assert runner.LIMITS["pro"] == {"max_requests": 150, "deadline_s": 120, "max_resources": 40}
+    assert runner.LIMITS["pro"] == {"max_requests": 150, "deadline_s": 120, "max_resources": 60}
     assert runner.LIMITS["light"]["max_requests"] == 3 and runner.LIMITS["full"]["max_requests"] == 90
 
 

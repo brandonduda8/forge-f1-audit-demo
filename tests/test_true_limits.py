@@ -1,6 +1,9 @@
 """The checkup's own limits: a slow, hanging or enormous site must never break a run, outlast the server's
 patience or its memory, or be blamed for what we didn't get to."""
+import gzip
 from concurrent.futures import ThreadPoolExecutor
+
+import pytest
 
 from true_site import Site, check, hang, page, run_timeouts
 from true_sites_good import DESC, MB, NO_SIZE, base
@@ -43,14 +46,43 @@ def test_out_of_time_half_way_keeps_what_was_read():
     assert r.state("6.6") == r.state("1.5") == "unknown" and set(r.flags) <= {"3.7", "8.2"}
 
 
-def test_memory_stays_small_with_heavy_pages_and_files():
-    blob = "<p>" + "lorem ipsum dolor " * 40 + "</p>"
-    heavy = page("Heavy page of words here", DESC, "<h1>x</h1>" + blob * 2000)      # about 1.5 MB of HTML each
-    pages = base(("About us</a>", "About us</a>" + "".join(f'<a href="/h{i}">h</a>' for i in range(20)) + "".join(f'<img src="/i{i}.jpg" alt="x">' for i in range(30))))
-    pages.update({f"/h{i}": heavy for i in range(20)})
-    pages.update({f"/i{i}.jpg": (200, NO_SIZE, b"x" * 4 * MB) for i in range(30)})
-    site = Site(pages)
+def _many(html, extra="", n=20):
+    pages = base(("About us</a>", "About us</a>" + "".join(f'<a href="/h{i}">h</a>' for i in range(n)) + extra))
+    pages.update({f"/h{i}": html for i in range(n)})
+    return pages
+
+
+def _heavy(body):
+    return page("Heavy page of words here", DESC, "<h1>x</h1>" + body)
+
+
+def _words():                                                            # about 1.5 MB of code each, and 240 MB of pictures
+    pages = _many(_heavy(("<p>" + "lorem ipsum dolor " * 40 + "</p>") * 2000), "".join(f'<img src="/i{i}.jpg" alt="x">' for i in range(60)))
+    big = b"x" * 4 * MB
+    pages.update({f"/i{i}.jpg": (200, NO_SIZE, big) for i in range(60)})
+    return pages
+
+
+HEAVY = {"words and pictures": _words,
+         "pages of tiny pieces": lambda: _many(_heavy("<i>a</i>" * 180_000)),
+         "a homepage of tiny pieces": lambda: base(("About us</a>", "About us</a>" + "<i>a</i>" * 76_000)),
+         "60,000 links": lambda: base(("About us</a>", "About us</a>" + "".join(f'<a href="/k{i}?{i}">h</a>' for i in range(60_000)))),
+         "pages that unpack to 300 MB": lambda: _many((200, {"Content-Type": "text/html", "Content-Encoding": "gzip"}, gzip.compress(b"<p>" + b"a" * (300 * MB), 1)))}
+
+
+@pytest.mark.parametrize("what", HEAVY)
+def test_memory_stays_small_with_heavy_pages_and_files(what):
+    """The server has 512 MB, and two checkups may run at once."""
+    site = Site(HEAVY[what]())
     r = check(site, "pro")
     site.close()
-    assert r.raw["ok"] and r.raw["grade"] and r.rss_mb < 300, r.rss_mb
-    assert r.state("1.5") == "flag" and "at least" in r.words("1.5")
+    assert r.raw["ok"] and r.raw["grade"] and 20 < r.rss_mb < 150, r.rss_mb
+    if what.startswith("words"):
+        assert r.state("1.5") == "flag" and "at least" in r.words("1.5")
+
+
+def test_a_homepage_with_too_many_pieces_is_refused_with_the_reason():
+    site = Site(base(("About us</a>", "About us</a>" + "<i>a</i>" * 90_000)))
+    r = check(site)
+    site.close()
+    assert not r.raw["ok"] and "too big for our checker" in r.raw["error"] and r.rss_mb < 180
