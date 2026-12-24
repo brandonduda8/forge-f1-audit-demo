@@ -39,7 +39,7 @@ code. A rollback is always safe for sales: they aren't stored on the server.
 
 ## Build it again from nothing (about 45 minutes)
 You need your GitHub, Render, Square, mail and storage sign-ins. Nothing else.
-1. If the old services are still there but broken beyond repair, delete them first: Render then gives the new ones the same addresses, and the links in
+1. If the old services are still there but broken beyond repair, delete them first: Render can then give the new ones the same addresses, and the links in
    your buyers' emails go on working.
 2. Follow `LAUNCH.md`, **step 2**, from "Then make the two services" to its end. It has the one list of all settings. For a shop that was open:
    - `SQUARE_ENV` is `production`, and all Square values are the **production** ones.

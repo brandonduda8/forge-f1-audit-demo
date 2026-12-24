@@ -190,6 +190,7 @@ looks a minute apart) and when it works again. But a server that is gone can't w
 
 What this gives you:
 - `apex-watch` looks every 30 minutes, at the site and at the API. When it fails five times within ten minutes, GitHub emails you.
+  (Another watching service does too, if it asks for `/health?deep=1&by=watch`: that is how the server knows that somebody looks.)
 - A free Render server falls asleep 15 minutes after its last visitor, and does nothing while it sleeps. A visit, a sale or Square's payment notice wakes it (that
   takes about a minute), and the first thing it does is look for buyers who are still owed something. `apex-watch` doesn't keep it awake, but it wakes it
   about every half hour. So in the worst case somebody who was missed waits that long, and not until the next visitor comes.
