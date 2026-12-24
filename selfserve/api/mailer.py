@@ -302,7 +302,8 @@ class _Session(smtplib.SMTP):
             port = int(os.environ.get("SMTP_PORT", "587"))
         except ValueError:
             port = 587
-        code, _ = self.connect(os.environ.get("SMTP_HOST", "").strip(), port)
+        self._host = os.environ.get("SMTP_HOST", "").strip()      # smtplib checks the certificate against this name,
+        code, _ = self.connect(self._host, port)                  # and only its own constructor would have set it
         if code != 220:
             raise MailError("the mail server turned us away")
         self.ehlo()

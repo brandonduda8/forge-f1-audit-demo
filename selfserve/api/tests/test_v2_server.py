@@ -641,6 +641,31 @@ def test_mailer_sends_over_starttls_with_login(monkeypatch, tls_pair, capsys):
     assert capsys.readouterr().err == ""
 
 
+def test_the_certificate_is_checked_against_the_mail_servers_name(monkeypatch, tls_pair):
+    """The certificate says 127.0.0.1; "localhost" reaches the same server but isn't on it."""
+    server_ctx, cafile = tls_pair
+    smtp, names = FakeSMTP(server_ctx), []
+    smtp_env(monkeypatch, smtp.port, SMTP_HOST="localhost")
+
+    class Context(ssl.SSLContext):
+        def wrap_socket(self, sock, server_side=False, server_hostname=None, **k):
+            names.append(server_hostname)
+            return super().wrap_socket(sock, server_side=server_side, server_hostname=server_hostname, **k)
+
+    def ctx():
+        c = Context(ssl.PROTOCOL_TLS_CLIENT)
+        c.load_verify_locations(cafile)
+        return c
+    monkeypatch.setattr(mailer, "_tls_context", ctx)
+    try:
+        assert mailer.send("report_ready", "buyer@shop.example", order_id=OID_PRO, site="pro.example") is False
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        assert mailer.send("report_ready", "buyer@shop.example", order_id=OID_PRO, site="pro.example") is True
+    finally:
+        smtp.close()
+    assert names == ["localhost", "127.0.0.1"] and len(smtp.messages) == 1
+
+
 def test_mailer_refuses_without_starttls(monkeypatch, capsys):
     smtp = FakeSMTP(offer_starttls=False)
     smtp_env(monkeypatch, smtp.port)
