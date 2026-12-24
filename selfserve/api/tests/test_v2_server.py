@@ -201,24 +201,39 @@ class FakePay:
             monkeypatch.setattr(square_api, name, getattr(self, name), raising=False)
 
 
+def leftovers_done():
+    """What the test before this one started in the background may still hold an order that this one uses too."""
+    def busy():
+        return any(w in t.name for t in threading.enumerate() for w in ("(_prewarm_round)", "(_after_delivery)", "(sweep)"))
+    end = time.monotonic() + 10
+    while (busy() or server._inflight) and time.monotonic() < end:
+        time.sleep(0.02)
+
+
 @pytest.fixture(autouse=True)
 def _quick(monkeypatch, tmp_path):
     """No 2-second pauses between monitored sites in tests; fresh in-memory server marks and saved reports."""
+    leftovers_done()
     monkeypatch.setenv("APEX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
     monkeypatch.setattr(server, "FIND_SLOT_S", 0)
     monkeypatch.setattr(server, "GUESS_SLOT_S", 0)
     monkeypatch.setattr(server.vault, "RACE_S", 0)
     mailer._alerted.clear()
+    mailer._refused.clear()
     with server._lock:
         for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
                   server._sending, server._unsure, server._orders_met, server._orders_paid, server._owed,
-                  server._taken_up, server._done, server._rooms):
+                  server._taken_up, server._done, server._rooms, server._sales, server._book,
+                  server._hops_seen, server._handed):
             d.clear()
         server._paid_waiting = 0
         server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
-                             partial=False)                       # tried: no sweep unless a test asks
-        server._notices.update(accepted=0, rejected=0)
+                             partial=False, read=0.0)             # tried: no sweep unless a test asks
+        server._notices.update(last=0.0, bad=0.0, read=False)
+        server._watch.update(seen=0.0, told=False, saved=0.0)
+        server._look["next"] = time.time() + 10 ** 6              # and no look at itself either
+        server._book_read[0] = False
         server._last_status = None
     server.jobs.clear()
     yield
@@ -301,9 +316,10 @@ def bearer(t=ADMIN):
     return {"Authorization": "Bearer " + t}
 
 
-def wait_for(cond, timeout=10):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
+def wait_for(cond, timeout=25):
+    """(By a clock that no test turns: one that does must fail in the end too, not hang.)"""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         if cond():
             return True
         time.sleep(0.05)
@@ -1042,7 +1058,7 @@ def test_monitor_workflow_is_gated_on_secrets():
     assert "schedule:" in yml and "workflow_dispatch:" in yml
     assert "secrets.APEX_API_BASE" in yml and "secrets.APEX_ADMIN_TOKEN" in yml
     assert yml.count("-X POST") == 1 and "/api/admin/run-monitoring" in yml
-    assert "nothing to do" in yml and "exit 0" in yml
+    assert "so nothing was re-checked" in yml and "exit 0" in yml
     assert "Bearer $APEX_ADMIN_TOKEN\" " not in yml            # token is never on a curl command line
 
 
@@ -1055,11 +1071,13 @@ def unreachable(oid):
 
 
 def test_refund_of_monitor_order_cancels_subscription_first(api):
+    leftovers_done()
     unreachable(OID_MON)
     code, _, body = call(api["base"], "/api/refund", {"order_id": OID_MON})
     assert code == 200 and body == {"ok": True, "status": "succeeded"}
     assert api["fake"].events == ["cancel", "refund"] and api["fake"].cancels == [SUB]
     # one-time plans: no subscription involved
+    leftovers_done()
     unreachable(OID_CHECKUP)
     assert call(api["base"], "/api/refund", {"order_id": OID_CHECKUP})[0] == 200
     assert api["fake"].events == ["cancel", "refund", "refund"]
@@ -1410,6 +1428,7 @@ def real_money(monkeypatch):
     monkeypatch.setenv("REPORT_STORE", "disk")
     monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    monkeypatch.setattr(server.vault, "_is_temporary", lambda folder: False)                 # (tests live in a temporary folder)
 
 
 def on_sale(api):

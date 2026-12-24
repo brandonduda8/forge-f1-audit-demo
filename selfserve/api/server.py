@@ -5,7 +5,9 @@ Endpoints (all JSON unless noted; CORS allowed for SITE_ORIGIN only):
   GET  /health                         {"ok": true}  (the page calls this to wake a sleeping free server;
                                        it also starts a sweep for unserved buyers when one is due)
   GET  /health?deep=1                  200 when everything a buyer needs works, else 503, with which part
-                                       doesn't (payments, notices, emails, storage, checker, pdf, owed, settings); no secrets
+                                       doesn't (payments, notices, emails, storage, checker, pdf, owed, settings)
+                                       and why; no secrets. &by=watch: asked by someone outside who does so all the
+                                       time (apex-watch.yml); the owner hears when they stop
   POST /api/check   {"url": "..."}     free mini-check: grade, score, top 3 problem titles
   GET  /api/plans                      the plans on sale: [{"id","label","cents","kind","available"}]
                                        (monitor also has "first_cents"; it is on sale only while
@@ -28,7 +30,8 @@ Endpoints (all JSON unless noted; CORS allowed for SITE_ORIGIN only):
                                        and sends the buyer one email: the report is ready, or we
                                        couldn't check the website (with the way to a refund)
   GET  /api/admin/summary?days=30      owner only (Authorization: Bearer ADMIN_TOKEN): sales from Square,
-                                       counters since start, the last monitoring run (sales=0: skip Square)
+                                       counters since start, the last monitoring run (sales=0: skip Square;
+                                       proxies=1: how the server sees the owner's own request, for TRUSTED_PROXY_HOPS)
   POST /api/admin/run-monitoring       owner only: start the monthly re-checks in the background
 
 Card data never reaches this server: buyers pay on Square's hosted checkout page.
@@ -44,10 +47,9 @@ Environment:
                     anything; the per-order, per-site and overall limits do.
   TRUSTED_PROXY_HOPS  how many proxies in front of this server each add an entry to X-Forwarded-For (a
                     whole number, 1 or more). The entry that many places from the RIGHT is then the
-                    visitor, and nobody can fake it. Too small a number counts every visitor as one;
-                    too big lets people fake theirs. Don't guess it: measure it on the live server
-                    (LAUNCH.md, step 6). Not set: as with TRUST_PROXY alone, and with real money
-                    the "settings" part of /health?deep=1 says false until it is.
+                    visitor, and nobody can fake it. Too small a number counts every visitor as one, and so
+                    does one that is too big (the health page notices that one). Don't guess it: measure it on
+                    the live server (LAUNCH.md, step 3). With real money nothing is sold until it is set.
   CLIENT_IP_HEADER  optional: a header the host sets to the real client address (used first)
   FREE_WORKERS / PAID_WORKERS  concurrent checks of each kind (default 1 each)
   SQUARE_ACCESS_TOKEN, SQUARE_ENV, SQUARE_LOCATION_ID, SQUARE_WEBHOOK_SIGNATURE_KEY,
@@ -62,6 +64,7 @@ Environment:
   MAIL_BACKEND, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM, MAIL_REPLY_TO   see mailer.py
 """
 import hashlib
+import heapq
 import hmac
 import ipaddress
 import json
@@ -120,6 +123,7 @@ UNCHECKABLE_S = 24 * 3600
 _orders_met = OrderedDict()     # order_id -> time: its checkout was made here; maybe nobody paid
 _orders_paid = OrderedDict()    # order_id -> time: Square showed us, or told us, that it was paid
 _ready_sent = OrderedDict()     # order_id -> time: report-ready email went out (this process)
+_handed = OrderedDict()         # order_id -> time: the owner has an email about this sale (this process)
 _prewarming = set()             # order ids whose report is being built (or waits for a new try) in the background
 _paid_waiting = 0               # buyers waiting for a paid worker (monitoring waits while > 0)
 MAX_CACHE = 500
@@ -133,6 +137,7 @@ RECHECK_S = 600                 # ask Square again whether an open report was re
 MISSES_MAX = 2                  # after this many failed checks a paid order can be refunded
 PREWARM_DELAYS = (120, 600, 1800, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # new tries for a paid report
 PREWARM_TELL = 2                # from this retry on, a buyer whose website we couldn't check gets an email
+TROUBLE_RETRIES = (60, 300)
 READY_RETRIES = (60, 300, 900, 3600, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # the "report ready" email
 SAVE_RETRIES = (30, 120, 600, 3600, 3600, 4 * 3600, 12 * 3600)
 MARK_RETRIES = (30, 120, 600, 3600, 3600)
@@ -292,6 +297,7 @@ def get_order(sid):
         _remember(_not_ours, sid)            # e.g. a shop sale: don't ask Square about it for a while
         raise
     _remember(_orders_paid, sid, PAID_KEEP)
+    _saw_sales({sid: sess.get("created") or 0})
     return sess
 
 
@@ -434,9 +440,11 @@ def render_pdf(markdown):
             return f.read()
 
 
+NOT_SHOWN = ("ok", "error", "mode", "markdown", "fatal", "input_error", "busy")       # of what the runner says; the rest is the report's
+
+
 def public_report(sid, res, plan=None):
-    keep = ("site", "url", "final_url", "redirects", "requests_made", "score", "grade", "measured_at", "report")
-    out = {k: res[k] for k in keep if k in res}
+    out = {k: v for k, v in res.items() if k not in NOT_SHOWN}
     out.update(ok=True, pdf_url="/api/report.pdf?order_id=" + sid)
     if plan:
         out["plan"] = plan       # the report page shows the renewal terms for monitor orders
@@ -629,11 +637,14 @@ def _built(sid):
     return hit["result"] if hit else None
 
 
+NOWHERE = "a buyer can't open the report they paid for"
+
+
 def _cannot_check(sess, msg, again=True):
     """The answer when the site can't be checked. A refund is offered only while one is possible.
     again=False: another try can't end differently, so we don't suggest one."""
     if sess.get("delivered"):
-        by_hand("a buyer can't open the report they paid for", sess,
+        by_hand(NOWHERE, sess,
                 "Their website can't be checked right now and no copy of their report was saved. If they never got "
                 "to read it, refund them.")
         return 422, {"ok": False, "refundable": False, "site": site_host(sess["website"]),
@@ -824,6 +835,12 @@ def _refund(sid):
         return 502, {"ok": False, "error": "Square turned the refund down, so no money has moved. Try once more. If it "
                                           "happens again, write to us and we'll refund you by hand."
                                           + (" Your monthly plan is already cancelled." if stopped_now else "")}
+    except pay.RefundHalfway:                # keep the claim: with a part of the money back, there is no report any more
+        by_hand("a part of a refund has to be made by hand", sess,
+                "They paid in several payments. Some of that money is on its way back, and Square turned the rest down. "
+                "Refund the rest in your Square Dashboard.")
+        return 502, {"ok": False, "error": "A part of your money is on its way back. We'll refund the rest by hand. You don't need to "
+                                          "do anything."}
     except pay.SquareUnavailable:            # it may or may not have gone through: keep the claim
         return 503, {"ok": False, "error": "The refund didn't go through just now. Try again in a minute."}
     _gone(sid)
@@ -891,49 +908,44 @@ def finish_refund(sid):
         return False
 
 
-def tell_owner(what, *lines, about=""):
+def tell_owner(what, *lines, about="", once=False):
     """An alert to the owner, in the background, with new tries when the mail server is busy."""
-    jobs.later(f"alert:{what}|{about}", lambda: mailer.alert(what, *lines, about=about) or not mailer.owner(),
+    jobs.later(f"alert:{what}|{about}", lambda: mailer.alert(what, *lines, about=about, once=once) or not mailer.owner(),
                ALERT_RETRIES, lane="mail")
 
 
-def by_hand(what, sess, todo, tell=tell_owner):
-    """Something only the owner can settle. Names the sale the way the Square Dashboard shows it."""
+def by_hand(what, sess, todo, then=None):
+    """Something only the owner can settle. They hear about it once per sale, also across restarts. Names the sale
+    the way the Square Dashboard shows it. then: what to do once they have the email."""
     when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(sess.get("created") or time.time()))
     site = site_host(sess.get("website") or "") or "unknown website"
-    return tell(what, "", f"Website: {site}", f"Paid: {when}, {mailer.money(sess.get('amount')) or 'amount unknown'}", "",
-                todo, "You can find the payment by its date and amount in your Square Dashboard.",
-                about=sess.get("order_id") or site + when)
+    sum_ = mailer.money(sess.get("amount")) or "amount unknown"
+    if sess.get("currency", "USD") != "USD":
+        sum_ = sum_.lstrip("$") + " " + sess["currency"]
+    lines = ("", f"Website: {site}", f"Paid: {when}, {sum_}", "",
+             todo, "You can find the payment by its date and amount in your Square Dashboard.")
+
+    def tell():
+        if not mailer.alert(what, *lines, about=sess.get("order_id") or site + when, once=True) and mailer.owner():
+            return False
+        _remember(_handed, sess.get("order_id"))
+        if then:
+            then()
+        return True
+    return jobs.later(f"hand:{what}|{sess.get('order_id')}", tell, ALERT_RETRIES, lane="store")
 
 
-BY_HAND = {
+BY_HAND = {                     # what the sweep finds and can't do anything for (see square_api.unfinished_orders)
     "closed": ("a buyer is still owed something, but you closed their order",
                "They paid, and neither a report nor a refund reached them, as far as Square shows. The order is closed in "
                "Square, so we leave it alone from here on. If you haven't settled it with them, refund the payment."),
     "late": ("someone paid a month ago and never got a report",
              "Their report link has expired by now. Refund the payment."),
+    "short": ("money came in for an order, but not its full price",
+              "So they get no report. Look at the order in Square: refund what they paid, or settle it with them."),
+    "twice": ("someone paid more than the price",
+              "Square shows several payments on this order. They get their report. Refund what they paid too much."),
 }
-
-
-def tell_once(row):
-    """An order the sweep can't do anything for: the owner hears about it once, also across restarts
-    (that is noted in the storage, because Square may not let us write on the order)."""
-    oid = row["order_id"]
-    what, todo = BY_HAND[row["why"]]
-
-    def tell():
-        try:
-            if vault.noted("told-" + row["why"], oid):
-                return True
-        except vault.VaultDown:
-            pass
-        if not by_hand(what, row, todo, tell=mailer.alert) and mailer.owner():
-            return False
-        _remember(_ready_sent, "told:" + oid)
-        vault.note("told-" + row["why"], oid)
-        return True
-    if not _emailed(oid, "told:" + oid):
-        jobs.later("told:" + oid, tell, ALERT_RETRIES, lane="store")
 
 
 def _stop_renewal(sess):
@@ -978,6 +990,16 @@ def site_key(raw):
 def runner_normalize(raw):
     import runner
     return runner.normalize_url(raw)
+
+
+def clean_address(raw):
+    """The website as we will check it, or a ValueError whose text is for the visitor. Square keeps 255 characters
+    of it on the order: a longer one would come back cut, as another address."""
+    raw = str(raw or "").strip()
+    url = runner_normalize(raw) if len(raw) <= 300 else ""
+    if not 0 < len(url) <= pay.META_VALUE_MAX:
+        raise ValueError("That web address is too long for us. Enter a shorter one, like the first page of the website: example.com")
+    return url
 
 
 EMAILS_OFF_MSG = ("We can't email report links just now. Write to our support address from the email address you "
@@ -1059,18 +1081,29 @@ def selling():
     return os.environ.get("SELLING", "on").strip().lower() == "on"
 
 
+def missing_settings():
+    """What real sales still need from the settings, each in a sentence. (Whether the mail server, the storage and
+    Square really work is looked at separately.)"""
+    out = [pay.webhook_problem(), "" if mailer.owner() else "ALERT_EMAIL is not set, or isn't one bare email address",
+           vault.problem()]
+    if not visitors_known():
+        out.append("TRUSTED_PROXY_HOPS is not set (or isn't a whole number from one up), so anybody can fake their address and "
+                   "the limits per visitor stop nobody: measure it (LAUNCH.md, step 3)")
+    return [x for x in out if x]
+
+
 def can_sell(plan):
     """Real money is only taken while a buyer who closes the tab still gets what they paid for:
     Square's payment notice starts the report, and our email brings the link. So with production
     Square both must work, not just be switched on, the finished report must be saved where a
-    restart can't lose it, and the owner's own address must be set, to hear about trouble.
+    restart can't lose it, the owner's own address must be set, to hear about trouble, and nobody may be
+    able to make up their address, or one computer could use up the checkouts of everyone.
     Practice mode (Square sandbox) needs neither, except for Monthly Monitoring, whose buyers must
     always get the terms and cancel link."""
     if not selling():
         return False
     if pay.env_name() == "production":
-        return (pay.webhook_ready() and bool(mailer.owner()) and vault.chosen()
-                and mailer.works() and vault.works())
+        return not missing_settings() and mailer.works() and vault.works()
     return plan != "monitor" or mailer.works()
 
 
@@ -1092,7 +1125,7 @@ def start_checkout(raw_url, plan="checkup", ip="-"):
             return 400, {"ok": False, "error": "That plan isn't available."}
         return 503, {"ok": False, "error": "Checkout isn't switched on yet."}
     try:
-        url = runner_normalize(raw_url)
+        url = clean_address(raw_url)
     except ValueError as e:
         return 400, {"ok": False, "error": str(e)}
     with _lock:
@@ -1223,7 +1256,7 @@ def admin_summary(days_raw, with_sales=True):
         days = 30
     with _lock:
         counters = dict(_counters, since=STARTED)
-    out = {"ok": True, "counters": counters, "monitoring": monitoring_state()}
+    out = {"ok": True, "counters": counters, "monitoring": monitoring_state(), "notes": _side_notes(pay.env_name() == "production")}
     if with_sales:
         try:
             out["sales"] = pay.sales_summary(days=days)
@@ -1337,8 +1370,8 @@ def send_report_ready(order_id, left=False):
             if sess.get("refunded"):
                 return False
             to = (sess.get("buyer_email") or "").strip()
-            if not mailer.valid_address(to):
-                _no_address(sess, left)
+            if not mailer.valid_address(to) or _refuses(to):
+                _cannot_write(sess, left, refused=bool(to))
                 return False
             if not mailer.works():
                 return None
@@ -1353,7 +1386,10 @@ def send_report_ready(order_id, left=False):
                 "report_ready", to, order_id=order_id, site=site_host(sess["website"]), plan=plan,
                 terms=monitor_terms() if plan == "monitor" else None))
             if not ok:
-                return None
+                if not _refuses(to):
+                    return None
+                _cannot_write(sess, left, refused=True)
+                return False
             _remember(_ready_sent, order_id)
             _note_sent(key)
             _mark_on_order(sess, "ready")
@@ -1368,21 +1404,43 @@ def send_report_ready(order_id, left=False):
 
 
 NO_ADDRESS_S = 3600             # a buyer without an email address has this long to open the report
+REFUSED_MAX = 3                 # after this many plain refusals we stop writing to an address
+REFUSES = "Their mail server refused our emails three times (a mistyped address, most likely)."
 
 
-def _no_address(sess, left):
-    """Square has no email address for this buyer (it happens with some ways to pay), so there is
-    nothing to send. Someone who opened the report has what they paid for; about someone who
-    hasn't after an hour, the owner hears once. Either way it's settled, and the order says so."""
-    if not (sess.get("delivered") or sess.get("none_mailed")):
-        if not left or time.time() - (sess.get("created") or 0) < NO_ADDRESS_S:
-            return
-        by_hand("someone paid, left no email address and never opened their report", sess,
-                "Their report is ready, but we can't tell them. If Square shows a phone number with the payment, tell them "
-                "to open our site's report page on the device they paid with, or refund them.")
-    _remember(_ready_sent, sess["order_id"])
-    if not sess.get("none_mailed"):
-        _mark_on_order(sess, "none")
+def _refuses(to):
+    """This address clearly doesn't take our emails, while everyone else's does."""
+    return mailer.refused(to) >= REFUSED_MAX and mailer.works()
+
+
+def _cannot_write(sess, left, refused=False):
+    """No email can reach this buyer: Square has no address for them (it happens with some ways to pay), or theirs
+    refuses us. Someone who opened the report has what they paid for. About someone who hasn't after an
+    hour, the owner hears once. Either way it's settled then, and the order says so."""
+    sid = sess["order_id"]
+
+    def settled():
+        _remember(_ready_sent, sid)
+        if not sess.get("none_mailed"):
+            _mark_on_order(sess, "none")
+    if sess.get("none_mailed"):
+        return settled()
+    if sess.get("delivered"):
+        if vault.kind() == "off" or vault.load(sid):
+            return settled()
+        if _cached(sid) is None:             # handed over, as far as Square knows, but was it ever seen? Nobody has a copy
+            by_hand(NOWHERE, sess,
+                    "Our records say that their report was handed over, but no copy of it was saved, and no email reaches them"
+                    + (f". {REFUSES}" if refused else " (they left no address).") +
+                    " If you can't reach them another way (Square may show a phone number), refund them.", then=settled)
+        return                               # (else it is about to be saved: the sweep looks again)
+    if not refused and (not left or time.time() - (sess.get("created") or 0) < NO_ADDRESS_S):
+        return
+    by_hand("a buyer's mail server refuses our emails, and they haven't opened their report" if refused else
+            "someone paid, left no email address and never opened their report", sess,
+            (f"Their report is ready, but we can't tell them. {REFUSES} " if refused else
+             "Their report is ready, but we can't tell them. ") + "If Square shows a phone number with the payment, tell them "
+            "to open our site's report page on the device they paid with, or refund them.", then=settled)
 
 
 def _note_sent(key):
@@ -1413,11 +1471,14 @@ def send_check_trouble(order_id):
                     or sess.get("trouble_mailed") or _saved(order_id) is not None):
                 return True
             what, to = "someone paid and has no report yet", (sess.get("buyer_email") or "").strip()
-            if not mailer.valid_address(to):
+            def settled():
+                _mark_on_order(sess, "none")
+
+            if not mailer.valid_address(to) or _refuses(to):
                 if not sess.get("none_mailed"):
-                    by_hand(what, sess, "We couldn't check their website, and they left no email address. If they don't refund "
-                                        "themselves on the report page, refund them.")
-                    _mark_on_order(sess, "none")
+                    by_hand(what, sess, "We couldn't check their website, and " + ("no email reaches them. " + REFUSES if to else
+                            "they left no email address.") + " If they don't refund themselves on the report page, refund them.",
+                            then=settled)
                 return True
             if not mailer.works():
                 return False
@@ -1426,7 +1487,11 @@ def send_check_trouble(order_id):
                 return False
             if claim == "sent" or (claim == "closed" and vault.noted("mailed", order_id)):
                 return True
-            if not _went_out(key, mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"]))):
+            plan = plan_of(sess)
+            if not _went_out(key, mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"]), plan=plan,
+                                              terms=monitor_terms() if plan == "monitor" else None)):
+                if mailer.refused(to):       # don't wait hours for the next check to find out that it stays a no
+                    jobs.later("trouble:" + order_id, lambda: send_check_trouble(order_id), TROUBLE_RETRIES, lane="mail")
                 return False
             _remember(_ready_sent, key)
             _note_sent(key)
@@ -1526,7 +1591,7 @@ SWEEP_AGAIN_S = 1500            # an order that was just taken up gets this long
 SWEEP_MAX = 20                  # orders taken up per sweep
 REFUNDS_EVERY_S = 86400         # how often the sweep looks further back, for refunds that never got through
 _sweep_lock = threading.Lock()
-_sweep = {"next": 0.0, "tried": 0.0, "purged": 0.0, "refunds": 0.0, "subscribers": False, "partial": False}
+_sweep = {"next": 0.0, "tried": 0.0, "purged": 0.0, "refunds": 0.0, "subscribers": False, "partial": False, "read": 0.0}
 _owed = {}                      # order_id -> its row (see square_api.unfinished_orders): what we know is still to do
 _taken_up = {}                  # order_id -> time a sweep last took it up
 _done = OrderedDict()           # order_id -> time it was settled (a sweep may have read it just before that)
@@ -1551,6 +1616,7 @@ def sweep():
         rows = {x["order_id"]: x for x in pay.unfinished_orders(days=pay.REFUND_DAYS if far else pay.OWED_DAYS, info=info)}
         for sid in info["paid"]:
             _remember(_orders_paid, sid, PAID_KEEP)
+        _saw_sales(info["sales"])
         with _lock:
             if far:
                 _sweep["refunds"] = now
@@ -1573,13 +1639,13 @@ def sweep():
             except Exception as e:           # one order must never cost the others their turn
                 sys.stderr.write(f"sweep: one order failed ({type(e).__name__})\n")
         for row in info["hand"]:
-            tell_once(row)
+            by_hand(BY_HAND[row["why"]][0], row, BY_HAND[row["why"]][1])
         soon = min(now + SWEEP_SOON_S, max(now + 60, info["again"] or now + SWEEP_SOON_S))
         _sweep["next"] = soon if rows or info["again"] else now + SWEEP_EVERY_S
-        _sweep["partial"] = info["truncated"]
+        _sweep["partial"], _sweep["read"] = info["truncated"], now
         if info["truncated"]:
             tell_owner("we can't see all your payments", "", "Square lists more payments than the server can read at once, so "
-                       "someone who paid may be waiting without us knowing. Give this shop a Square location of its own.")
+                       "someone who paid may be waiting without us knowing. Give this shop a Square location of its own.", once=True)
         if now - _sweep["purged"] > 86400:
             _sweep["purged"] = now
             jobs.later("purge", lambda: vault.purge() >= 0, SAVE_RETRIES[:2], lane="store")
@@ -1627,10 +1693,11 @@ def maybe_sweep():
 def _keep_sweeping(stop=threading.Event()):
     """The server's own clock: people are taken care of also when nobody visits."""
     while not stop.wait(5):
-        try:
-            maybe_sweep()
-        except Exception as e:
-            sys.stderr.write(f"sweep clock: {type(e).__name__}\n")
+        for due in (maybe_sweep, maybe_look):
+            try:
+                due()
+            except Exception as e:
+                sys.stderr.write(f"the server's clock: {type(e).__name__}\n")
 
 
 # ------------------------------------------------- is everything a buyer needs working?
@@ -1660,30 +1727,69 @@ def _pdf_works():
         return False
 
 
-_notices = {"accepted": 0, "rejected": 0}       # Square's payment notices since this server started
+_notices = {"last": 0.0, "bad": 0.0, "read": False}     # when a good payment notice from Square came last (kept in the storage too, because a
+                                         # free server is started anew many times a day); one with a wrong signature about a paid order
+_sales = {}                              # order_id -> when it was paid: the newest few
+NOTICE_LATE_S = 900                      # Square's notice about a sale should be here by then (it tries again when we don't answer)
+NOTICE_SAVE = (20, 60, 600)
 
 
-def _notices_ok():
-    """False when notices come in signed with another key than ours, and not one was good. (Anyone can
-    send us a bad one, so this only tells the owner to look; it never stops a sale.)"""
-    return bool(_notices["accepted"] or not _notices["rejected"])
+def _saw_sales(found):
+    with _lock:
+        newest = heapq.nlargest(50, {**_sales, **found}.items(), key=lambda x: x[1])
+        _sales.clear()
+        _sales.update(newest)
 
 
-PARTS = {"payments": lambda: pay.ping(), "notices": _notices_ok, "emails": lambda: mailer.works(),
-         "storage": lambda: vault.works(), "checker": _checker_works, "pdf": _pdf_works}
+def _save_notice():
+    jobs.later("notice", lambda: vault.note("notice", "last", str(int(_notices["last"]))) or True, NOTICE_SAVE, lane="store")
+
+
+def _notices_problem():
+    """Why we think that Square's payment notices don't get through, or "". Only sales that Square itself showed us
+    count: a real one that no good notice followed, or a notice about a paid order that is signed with another
+    key than ours. Anybody can send us a false notice, and open a checkout to name in it, but to turn this
+    red they would have to buy something."""
+    if not pay.webhook_ready():
+        return ""                            # practice mode without them; with real money "settings" says it
+    if not _notices["read"]:
+        try:
+            known = vault.noted("notice", "last")
+        except vault.VaultDown:
+            return ""                        # can't tell just now
+        _notices["read"] = True
+        if known.isdecimal():
+            _notices["last"] = max(_notices["last"], float(known))
+        elif not _notices["last"]:           # a new shop, or a new storage: what was sold before now proves nothing
+            _notices["last"] = STARTED
+            _save_notice()
+    with _lock:
+        waited = [t for t in _sales.values() if time.time() - t > NOTICE_LATE_S]
+    if _notices["bad"] > _notices["last"]:
+        return PART_HELP["notices"]
+    if waited and max(waited) - 120 > _notices["last"]:         # (two clocks may differ a little)
+        return ("Someone bought something, and Square sent us no payment notice about it. Reports then start late. Look at the "
+                "webhook subscription in Square: is it there, switched on, and is its address exactly the one in Render "
+                "(SQUARE-KIT.md, step 5)?")
+    return ""
+
+
+PARTS = {"payments": lambda: pay.ping(), "notices": lambda: not _notices_problem(), "emails": lambda: mailer.works(wait=True),
+         "storage": lambda: vault.works(wait=True), "checker": _checker_works, "pdf": _pdf_works}
 
 
 def status():
-    """{"ok", "parts": {name: True/False}}: whether someone who pays now gets what they pay for.
-    Each part's answer is kept for a while, so asking often costs nothing. When a part goes from
-    good to bad the owner gets one email (when mail is the broken part, the watching workflow in
-    GitHub is what tells them). Looking can take a minute or two, so only one request waits for it;
-    everyone else gets the last answer, or a plain "not ok yet" while there is none."""
+    """{"ok", "parts": {name: True/False}, "why": {name: a sentence, for each False}, "notes": [...]}: whether
+    someone who pays now gets what they pay for. Each part's answer is kept for a while, so asking often costs
+    nothing. The server asks itself too (maybe_look), and _keep_book tells the owner what goes wrong and what
+    works again; when mail is the broken part, the watching workflow in GitHub is what tells them. Looking can
+    take a minute or two, so only one request waits for it; everyone else gets the last answer, or a plain
+    "not ok yet" while there is none."""
     global _last_status
-    out = {}
     if not _status_lock.acquire(blocking=False):
-        return dict(_last_status or {"ok": False, "parts": {}})
+        return dict(_last_status or {"ok": False, "parts": {}, "why": {}, "notes": ["The first look is still going on. Ask again in a minute."]})
     try:
+        real, looks = pay.env_name() == "production", {}
         for name, works in PARTS.items():
             had = _status.get(name) or {"ok": None, "at": 0.0}
             if time.time() - had["at"] >= (CHECK_KEEP_S[name] if had["ok"] else min(60, CHECK_KEEP_S[name])):
@@ -1693,28 +1799,205 @@ def status():
                     ok = False
                 if ok is None:
                     ok = had["ok"] is not False
-                if ok is False and had["ok"] is not False:
-                    tell_owner(f"{name} stopped working", "", PART_HELP[name])
-                elif ok and had["ok"] is False:
-                    sys.stderr.write(f"{name} works again\n")
                 _status[name] = had = {"ok": bool(ok), "at": time.time()}
-            out[name] = had["ok"]
+            looks[name] = (had["ok"], had["at"])
+        if not mailer.enabled() and not real:
+            looks["emails"] = (True, time.time())             # practice mode sells without emails (the notes say so)
+        with _lock:
+            waiting = [k for k, x in _owed.items() if time.time() - x["created"] > OWED_TOO_LONG_S]
+            untold = any(k not in _handed for k in waiting)
+        quiet = not (real or mailer.enabled())                # (practice without emails)
+        looks["owed"] = (quiet or not waiting, time.time())
+        problems = missing_settings() + ([] if admin_token() else ["ADMIN_TOKEN is not set, or shorter than it has to be"]) if real else []
+        if real and _too_many_hops():
+            problems.append("TRUSTED_PROXY_HOPS is higher than the number of entries that requests really carry, so all visitors count as "
+                            "one: measure it again (LAUNCH.md, step 3)")
+        if real:
+            looks["settings"] = (not problems, time.time())
+        why = {name: _why(name, problems) for name, (ok, _) in looks.items() if not ok}
+        _keep_book(dict(looks, owed=(quiet or not untold, time.time())), why)      # (not about sales that the owner has an email about)
+        parts = {name: ok for name, (ok, _) in looks.items()}
+        if _sweep["partial"] and not quiet:
+            parts["owed"], why["owed"] = False, "Square lists more payments than the server can read at once, so someone may be waiting unseen."
+        _last_status = {"ok": all(parts.values()), "parts": parts, "why": why, "notes": _side_notes(real)}
+        return dict(_last_status)
     finally:
+        _look["next"] = time.time() + _look_again_in()
         _status_lock.release()
-    real = pay.env_name() == "production"
-    if not mailer.enabled() and not real:
-        out["emails"] = True                 # practice mode sells without emails
-    with _lock:
-        waiting = any(time.time() - x["created"] > OWED_TOO_LONG_S for x in _owed.values())
-    out["owed"] = not (waiting or _sweep["partial"]) or not (real or mailer.enabled())    # (practice without emails)
-    if real:
-        out["settings"] = (pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None and vault.chosen()
-                           and visitors_known())
-    _last_status = {"ok": all(out.values()), "parts": out}
-    return dict(_last_status)
 
 
+def _why(name, problems):
+    if name == "settings":
+        return ". ".join(problems) + "."
+    if name == "emails" and not mailer.enabled():
+        return (f"{mailer.bad_setting()} is missing or can't be used" if mailer.backend() != "off" else
+                "MAIL_BACKEND is off") + ", so no email goes out and nothing is sold."
+    if name == "storage" and vault.problem():
+        return vault.problem() + "."
+    return (name == "notices" and _notices_problem()) or PART_HELP[name]
+
+
+def _side_notes(real):
+    """What isn't broken, but the owner should know when they look."""
+    out = []
+    if not real:
+        out.append("Practice mode: SQUARE_ENV is sandbox, so nobody can pay with real money.")
+        if not mailer.enabled():
+            out.append("Buyer emails are off. With real money nothing would be sold.")
+    if not selling():
+        out.append("SELLING is off: nobody can buy anything.")
+    if real and _nobody_watches():
+        out.append(NO_WATCHER)
+    return out
+
+
+# ---- the owner's email about it: what broke, and that it works again
+
+LOOK_EVERY_S = 1800             # the server looks at itself this often, while it's awake
+LOOK_TROUBLE_S = 300            # ...while something is broken and the owner knows
+TWO_LOOKS_S = 60                # one bad look is a hiccup; a second one this much later is trouble
+TOLD_A_DAY = 3                  # a part that keeps going up and down is told about this often a day (every email counts at the provider)
+_look = {"next": STARTED + 60}
+_book = {}                      # part -> {"since": first bad look or 0, "told": bool, "tried": bool, "times": [when we told them]}
+_book_read = [False]            # what the server before us had told them is read from the storage once
+
+
+def _look_again_in():
+    now, bad = time.time(), [x for x in _book.values() if x["since"]]
+    if any(not x["told"] and now - x["since"] < 600 for x in bad):
+        return TWO_LOOKS_S + 5               # is it a hiccup, or trouble?
+    return LOOK_TROUBLE_S if bad else LOOK_EVERY_S
+
+
+def _proven(name, since):
+    """A new server starts without bad news about these two: that alone is no good news."""
+    return {"notices": _notices["last"] > since, "owed": _sweep["read"] > since}.get(name, True)
+
+
+def _keep_book(looks, why):
+    """The caller holds _status_lock. The book is kept in the storage too: a free server is started anew many times a
+    day, and must neither repeat itself each time nor forget the good news."""
+    if not _book_read[0]:
+        try:
+            for name, x in json.loads(vault.noted("trouble", "book") or "{}").items():
+                if name in looks and name not in _book:
+                    _book[name] = {"since": float(x["since"]), "told": bool(x["told"]), "tried": False, "times": [float(t) for t in x["times"]]}
+            _book_read[0] = True
+        except vault.VaultDown:
+            pass                             # the next look tries again
+        except (ValueError, TypeError, KeyError, AttributeError):
+            _book_read[0] = True
+    for name, (ok, at) in looks.items():
+        x = _book.setdefault(name, {"since": 0.0, "told": False, "tried": False, "times": []})
+        x["ok"] = ok
+        if ok and x["since"] and not _proven(name, x["since"]):
+            continue
+        if ok:
+            if x["told"] or (x["tried"] and x["since"]):
+                _tell_part(name, x, True, "")
+            else:
+                x["since"] = 0.0
+        elif not x["since"]:
+            x["since"] = at
+        elif not x["told"] and at - x["since"] >= TWO_LOOKS_S:
+            _tell_part(name, x, False, why[name])
+
+
+def _tell_part(name, x, good, why):
+    since = x["since"]
+    bad, fine = PART_NEWS.get(name) or (f"{name} stopped working", f'the trouble with "{name}" is over')
+    if not good:
+        x["times"] = [t for t in x["times"] if time.time() - t < 86400]
+        if len(x["times"]) >= TOLD_A_DAY:
+            return
+        x["tried"] = True
+    span = "%s to %s UTC" % tuple(time.strftime("%Y-%m-%d %H:%M", time.gmtime(t)) for t in (since, time.time()))
+    lines = (["", f"The trouble lasted from {span}, as far as we saw. You don't need to do anything."] if good else ["", why] + (
+             ["", "It's the third time within a day, so you won't get another email about this one until tomorrow. "
+              "Open /health?deep=1 on the API to see how it is."] if len(x["times"]) == TOLD_A_DAY - 1 else []))
+
+    def tell():
+        if x["since"] != since or x["ok"] != good:
+            return True                      # it changed meanwhile: the next look decides anew
+        if not mailer.alert(fine if good else bad, *lines, about=str(int(since))) and mailer.owner():
+            return False
+        if good:
+            x.update(since=0.0, told=False, tried=False)
+        else:
+            x["told"] = True
+            x["times"].append(time.time())
+        try:
+            vault.note("trouble", "book", json.dumps({n: {k: b[k] for k in ("since", "told", "times")} for n, b in _book.items() if b["told"] or b["times"]}))
+        except vault.VaultDown:
+            pass
+        return True
+    jobs.later(f"part:{name}:{good}", tell, ALERT_RETRIES, lane="mail")
+
+
+def maybe_look():
+    """The server's own look at itself, when one is due."""
+    if time.time() < _look["next"] or not pay.configured():
+        return
+    _look["next"] = time.time() + LOOK_EVERY_S
+    threading.Thread(target=status, daemon=True, name="apex-look").start()
+
+
+# ---- is anybody outside looking? Only they can see that the whole server is gone
+
+NO_WATCHER = ("Nobody outside has looked at this server for a day, so nobody would tell you if it were gone. Switch on the workflow "
+              "apex-watch in GitHub (LAUNCH.md, step 6).")
+WATCH_QUIET_S = 86400
+_watch = {"seen": 0.0, "told": False, "saved": 0.0}         # seen: when a watcher last asked; 0: not read from the storage yet
+
+
+def _read_watch():
+    if not _watch["seen"]:
+        try:
+            d = json.loads(vault.noted("watch", "last") or "{}")
+            _watch.update(seen=float(d.get("seen") or 0), told=bool(d.get("told")), saved=float(d.get("seen") or 0))
+        except vault.VaultDown:
+            return
+        except (ValueError, TypeError, AttributeError):
+            pass
+        if not _watch["seen"]:               # the first time: their day begins now
+            _watch["seen"] = time.time()
+            _save_watch()
+
+
+def _save_watch():
+    _watch["saved"] = time.time()
+    jobs.later("watch", lambda: vault.note("watch", "last", json.dumps({k: _watch[k] for k in ("seen", "told")})) or True, (0, 60), lane="store")
+
+
+def watcher_came():
+    _read_watch()
+    was_told, _watch["seen"], _watch["told"] = _watch["told"], time.time(), False
+    if was_told or time.time() - _watch["saved"] > WATCH_QUIET_S / 6:
+        _save_watch()
+
+
+def _nobody_watches():
+    _read_watch()
+    if not _watch["seen"] or time.time() - _watch["seen"] < WATCH_QUIET_S:
+        return False
+    if not _watch["told"]:
+        def tell():
+            if _watch["told"] or not mailer.alert("nobody is watching your checkup from outside", "", NO_WATCHER):
+                return _watch["told"]
+            _watch["told"] = True
+            _save_watch()
+            return True
+        jobs.later("no-watcher", tell, ALERT_RETRIES, lane="mail")
+    return True
+
+
+PART_NEWS = {                   # for the parts that "stopped working" doesn't fit
+    "owed": ("someone who paid is still waiting", "everyone who paid has been taken care of"),
+    "settings": ("a setting that real sales need is missing", "the settings are complete"),
+}
 PART_HELP = {
+    "owed": "Someone paid more than two hours ago and has neither a report, an email nor a refund. The server keeps trying. Look at "
+            "the other parts first; if they are all fine, find the payment in Square and refund it there (RUNBOOK.md).",
     "notices": "Square's payment notices are signed with another key than ours, so we don't trust them, and reports start late. "
                "Copy the signature key and the exact address from Square's webhook page into Render again (SQUARE-KIT.md, step 5).",
     "payments": "Square doesn't answer our server with your token. Nobody can buy or open a report until it does. "
@@ -1744,12 +2027,18 @@ def event_kind(event):
 
 def handle_webhook(raw, signature):
     if not pay.verify_webhook(raw, signature):
-        if signature:
-            _notices["rejected"] += 1
+        try:                                 # only one about an order that we know is paid means anything (see _notices_problem)
+            oid = pay.paid_order_id_from_event(gate.read_json(raw.decode())) if signature else None
+        except (ValueError, AttributeError, TypeError, RecursionError):
+            oid = None
+        with _lock:
+            if oid in _orders_paid:
+                _notices["bad"] = time.time()
         return 401, {"ok": False}
-    _notices["accepted"] += 1
+    _notices["last"] = time.time()
+    _save_notice()
     try:
-        event = json.loads(raw.decode())
+        event = gate.read_json(raw.decode())
     except Exception:
         return 400, {"ok": False}
     kind, oid = event_kind(event)
@@ -1785,6 +2074,21 @@ def forwarded(handler):
     all_of = getattr(handler.headers, "get_all", None)
     got = all_of("X-Forwarded-For") if all_of else [handler.headers.get("X-Forwarded-For")]
     return ",".join(g for g in got or [] if g).split(",") if any(got or []) else []
+
+
+_hops_seen = deque(maxlen=20)   # did the latest requests carry as many entries as TRUSTED_PROXY_HOPS says?
+
+
+def note_hops(handler):
+    if trusted_hops():
+        _hops_seen.append(len(forwarded(handler)) >= trusted_hops())
+
+
+def _too_many_hops():
+    """Through our own proxies nobody can send fewer entries than there are proxies. So when requests carry fewer, the
+    setting is too high (or a proxy went away), and every visitor counts as the proxy: one visitor."""
+    seen = list(_hops_seen)
+    return bool(trusted_hops()) and seen.count(False) * 2 > len(seen)
 
 
 def visitors_known():
@@ -1857,7 +2161,7 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
         raw = self.read_body(MAX_BODY)
         self._phase("work")
         try:
-            d = json.loads((raw or b"").decode())
+            d = gate.read_json((raw or b"").decode())
         except (ValueError, RecursionError):
             return None
         return d if isinstance(d, dict) else None
@@ -1884,9 +2188,13 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
         q = parse_qs(p.query)
         sid = (q.get("order_id") or q.get("orderId") or [""])[0]
         no_order = (400, {"ok": False, "error": "missing payment reference"})
+        if p.path.startswith("/api/"):           # (the host's own look at /health comes from inside, past its proxies)
+            note_hops(self)
         if p.path in ("/", "/health"):
             maybe_sweep()                    # (the server's own clock does it too)
             if q.get("deep"):
+                if q.get("by") == ["watch"]:
+                    watcher_came()
                 state = status()
                 return self._send(200 if state["ok"] else 503, state)
             return self._send(200, {"ok": True, "service": "apex-checkup-api"})
@@ -1909,8 +2217,8 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             denied = admin_check(self.headers.get("Authorization"), client_ip(self))
             if denied:
                 return self._send(*denied, extra={"Vary": "Authorization"})
-            if q.get("proxies"):               # how LAUNCH.md measures TRUSTED_PROXY_HOPS; only counts, no address
-                return self._send(200, {"ok": True, "entries": len(forwarded(self)), "trusted": trusted_hops()},
+            if q.get("proxies"):               # how LAUNCH.md measures TRUSTED_PROXY_HOPS; the address is the owner's own
+                return self._send(200, {"ok": True, "entries": len(forwarded(self)), "trusted": trusted_hops(), "address": client_ip(self)},
                                   extra={"Vary": "Authorization"})
             code, payload = admin_summary((q.get("days") or ["30"])[0],
                                           with_sales=(q.get("sales") or ["1"])[0] != "0")
@@ -1942,6 +2250,7 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             p = urlparse(self.path)
         except ValueError:
             return self._send(400, {"ok": False, "error": "bad request"})
+        note_hops(self)
         if p.path == "/api/square/webhook":
             raw = self.read_body(65536)
             self._phase("work")
@@ -1960,14 +2269,13 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
         if body is None:
             return self._send(400, {"ok": False, "error": "bad request"})
         if p.path == "/api/check":
-            url = str(body.get("url") or "")[:300]
-            host = site_key(url)
+            url = str(body.get("url") or "")
+            try:
+                host = site_key(clean_address(url))
+            except ValueError as e:              # mistyped: that costs nobody a turn, the visitor included
+                return self._send(400, {"ok": False, "error": str(e)})
             if not allow("free-ip", client_ip(self)):
                 return self._send(429, {"ok": False, "error": "You've run several free checks this hour. Try again later."})
-            try:
-                runner_normalize(url)
-            except ValueError as e:              # mistyped: that takes nobody else's turn
-                return self._send(400, {"ok": False, "error": str(e)})
             if not allow("free-host", host):
                 return self._send(429, {"ok": False, "error": "That website was checked several times this hour. Try again later."})
             if not allow("free-all", "*"):
@@ -1981,8 +2289,8 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
                 return self._send(422, {"ok": False, "error": res.get("error", "We couldn't load that website.")})
             bump("free_checks")
             _cache_put(_uncheckable, host, time.time() if res.get("limited") else 0.0)
-            keep = ("site", "score", "grade", "top", "failing", "passed", "not_measured", "sections", "measured_at", "limited")
-            return self._send(200, dict({k: res[k] for k in keep if k in res}, ok=True))
+            hidden = NOT_SHOWN + ("url", "final_url", "redirects", "requests_made")
+            return self._send(200, dict({k: v for k, v in res.items() if k not in hidden}, ok=True))
         if p.path == "/api/find":
             email = str(body.get("email") or "").strip().lower()[:254]
             website = str(body.get("website") or "")[:300]
@@ -1994,7 +2302,7 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             code, payload = 503, {"ok": False, "error": "Many people are buying just now. Try again in a minute."}
             with at_once("checkouts", CHECKOUTS_AT_ONCE) as ok:
                 if ok:
-                    code, payload = start_checkout(str(body.get("url") or "")[:300], str(body.get("plan") or "checkup")[:20],
+                    code, payload = start_checkout(str(body.get("url") or ""), str(body.get("plan") or "checkup")[:20],
                                                    client_ip(self))
             return self._send(code, payload)
         if p.path in ("/api/cancel", "/api/refund"):
@@ -2010,25 +2318,26 @@ def check_startup():
         raise SystemExit("refusing to start: SQUARE_ENV must be sandbox or production")
     if os.environ.get("SELFSERVE_TEST_ALLOW_LOOPBACK") == "1" and pay.env_name() == "production":
         raise SystemExit("refusing to start: test loopback mode with production Square")
-    if not pay.webhook_ready():
-        sys.stderr.write("warning: SQUARE_WEBHOOK_SIGNATURE_KEY or SQUARE_WEBHOOK_URL is missing, so "
-                         + ("nothing is on sale\n" if pay.env_name() == "production" else
-                            "reports start when the buyer lands\n"))
+    real = pay.env_name() == "production"
+    for problem in missing_settings() if real else []:
+        sys.stderr.write(f"warning: {problem}, so nothing is on sale\n")
+    if not real:
+        sys.stderr.write("practice mode: SQUARE_ENV is sandbox, so no real money can be taken\n")
+        if not pay.webhook_ready():
+            sys.stderr.write(f"warning: {pay.webhook_problem()}, so reports start when the buyer lands\n")
     if os.environ.get("ADMIN_TOKEN") and admin_token() is None:
         sys.stderr.write(f"warning: ADMIN_TOKEN is shorter than {ADMIN_MIN_LEN} characters, so admin is off\n")
     if not selling():
         sys.stderr.write("warning: SELLING is not on, so nothing is on sale\n")
     if mailer.backend() != "off" and not mailer.enabled():
         sys.stderr.write(f"warning: MAIL_BACKEND is on, but {mailer.bad_setting()} is missing or can't be used; no email is sent\n")
-    if mailer.enabled() and not mailer.owner():
-        sys.stderr.write("warning: ALERT_EMAIL is missing" + (", so nothing is on sale\n" if pay.env_name() == "production"
-                                                              else ", so nobody hears when something breaks\n"))
-    if pay.env_name() == "production" and not mailer.enabled():
+    if mailer.enabled() and not mailer.owner() and not real:
+        sys.stderr.write("warning: ALERT_EMAIL is missing, so nobody hears when something breaks\n")
+    if real and not mailer.enabled():
         sys.stderr.write("warning: buyer emails are off, so checkout stays off with production Square "
                          "(a buyer who closes the tab could not get the report back)\n")
-    if not vault.chosen():
-        sys.stderr.write(f"warning: {vault.problem()}, so finished reports may be lost when the server restarts"
-                         + (" and nothing is on sale\n" if pay.env_name() == "production" else "\n"))
+    if not real and not vault.chosen():
+        sys.stderr.write(f"warning: {vault.problem()}, so finished reports may be lost when the server restarts\n")
     threading.Thread(target=vault.works, daemon=True).start()
     if mailer.enabled():
         threading.Thread(target=mailer.works, daemon=True).start()     # so the first visitor doesn't wait for it

@@ -313,10 +313,10 @@ def test_health_and_sales_follow_the_storage(sq, site, mail, api, s3, parts, mon
     monkeypatch.setattr(vault, "WORKS_S", 0)
     assert deep(api) == (200, [])
     s3.down = 403
-    assert wait_for(lambda: deep(api) == (503, ["storage"]))
+    assert wait_for(lambda: deep(api) == (503, ["storage"]) and to(mail, "owner@apex.example") == [
+        "Checkup alert: Storage stopped working."])
     s3.down = 0
-    assert wait_for(lambda: deep(api) == (200, []))
-    assert wait_for(lambda: to(mail, "owner@apex.example") == ["Checkup alert: Storage stopped working."])
+    assert wait_for(lambda: deep(api) == (200, []) and to(mail, "owner@apex.example")[1:] == ['Checkup alert: The trouble with "storage" is over.'])
     assert wait_for(lambda: not [n for n in s3.objects if n.startswith("probe/")])
 
 

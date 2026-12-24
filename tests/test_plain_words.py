@@ -115,13 +115,13 @@ def _evidence():
     out += [("3.4", v, {"unreadable": u}, {}) for v, u in ((["Plumber"], 0), (["WebSite"], 0), ([], 1), ([], 0))]
     out += [("3.5-linked", v, {"how": h}, {}) for v, h in ((True, "map"), (True, "link"), (False, None))]
     out += [("3.7", {"https": True, "cert": {"valid": True}}, {}, {}), ("3.7", {"https": True, "cert": None}, {}, {}), ("3.7", {"https": False}, {"https_works": True}, {}),
-            ("3.7", {"https": False}, {"https_works": False}, {}), ("3.7", {"https": False}, {}, {})]
+            ("3.7", {"https": False}, {"https_works": False}, {}), ("3.7", {"https": False}, {}, {}), ("3.7", {"https": False}, {"given": "http://x.example/"}, {"mode": "light"})]
     out += [("3.7", {"https": False}, {}, {"https_error": e}) for e in ("expired", "wrong name", "unverified", "broken")]
     out += [("3.8", {"robots": r, "sitemap_xml": s}, f, {}) for r, s, f in (
         (200, 200, {"found": "https://x.example/sitemap.xml"}), (200, 404, {}), (404, 404, {}), (200, None, {}), (None, 404, {}), (200, 404, {"skipped": True}),
         (200, 404, {"named": ["https://x.example/m.xml"]}), (200, 200, {"blocked": ["robots.txt"]}), (200, 200, {"blocked": ["noindex"]}))]
     out += [("4.1", {"phone_in_header_or_hero": h, "sample": s}, f, {}) for h, s, f in (
-        (True, ["630 555 0123"], {}), (True, [], {}), (False, ["1"], {"elsewhere": True}), (False, [], {"elsewhere": True}), (False, [], {"other_ways": True}), (False, [], {"x": 1}))]
+        (True, ["630 555 0123"], {}), (True, [], {}), (False, ["1"], {"elsewhere": True}), (False, [], {"elsewhere": True}), (False, [], {"other_ways": True}), (False, [], {"x": 1}), (False, [], {"address": True}), (False, [], {"later": True}))]
     out += [("4.2", {"n_forms": 0, "forms": []}, {**kinds, **f}, {}) for f in (
         {"kinds": ["contact"]}, {"service": "Jotform"}, {"booking": "Calendly"}, {"elsewhere": "https://x.example/c"}, {"frame": True}, {"kinds": ["signup"]}, {"kinds": ["search"], "phone": False},
         {"contact": {"state": "unread"}}, {"contact": {"state": "unsure", "why": f1_net.W_REFUSED}}, {"contact": {"state": "outside"}}, {"contact": {"state": "ok", "limited": {"reason": f1_pages.LIMITS["javascript"]}}})]
@@ -130,7 +130,7 @@ def _evidence():
         ({"state": "gone", "target": "/c"}, {}), ({"ok": 1, "target": "/c"}, {}), ({"state": "service", "service": "Calendly"}, {}), ({}, {"home_form": 1, "home_tel": 1}),
         ({"state": "unsure", "target": "/c", "why": f1_net.W_HOPS}, {}), ({"state": "outside"}, {}), ({"frame": True, "target": "/c"}, {}), ({"state": "ok", "target": "/c"}, {}), ({"state": "none"}, {}))]
     out += [("4.6", {"hours_stated": h, "service_area_stated": a}, {"address": False, "hours_link": k}, {}) for h in (True, False) for a in (True, False) for k in (True, False)]
-    out += [(c, v, {"where": "on your homepage or the 4 other pages we read", "denied": d}, {}) for c in ("4.5", "5.2", "6.1", "6.2", "6.5") for v, d in ((True, False), (False, False), (False, True))]
+    out += [(c, v, {"where": "on your homepage and the 4 other pages we read", "drawn": d}, {}) for c in ("4.5", "5.2", "6.1", "6.2", "6.5") for v, d in ((True, False), (False, False), (False, True))]
     out += [("6.3", {"n_images": n, "known_stock_urls": s}, {}, {}) for n, s in ((0, []), (3, []), (3, ["/shutterstock_1.jpg"]), (3, ["/a.jpg", "/b.jpg"]))]
     out += [("6.4", v, {}, {}) for v in ({"facebook.com": "x"}, {})]
     out += [("6.6", {"checked": n, "broken": b}, {**links, **f}, {}) for n, b, f in (
@@ -140,7 +140,7 @@ def _evidence():
     out += [("7.1", {"n_images": 5, "missing_alt": m}, {}, {}) for m in (0, 1, 5)]
     out += [("7.2", {"n_fields": 3, "unlabeled": m, "examples": ["email"][:m]}, {}, {}) for m in (0, 1, 3)]
     out += [("7.3", {"n_headings": n, "n_skips": k, "skips": ["h2 to h4"][:k]}, {}, {}) for n, k in ((0, 0), (5, 1), (5, 0))]
-    out += [("7.4", {"lang": g, "valid": ok}, {}, {}) for g, ok in (("en", True), ("", False), ("english please", False))]
+    out += [("7.4", {"lang": g, "valid": ok}, {}, {}) for g, ok in (("en", True), ("es-MX", True), ("eo", True), ("", False), ("english please", False))]
     out += [("7.5", {"n_pairs": 4, "below_3": a, "below_4_5": b, "examples": [{"ratio": 1.4}][:b]}, {}, {}) for a, b in ((0, 0), (0, 1), (1, 2))]
     out += [("8.1", {"present": p, "max_age": m}, {}, {}) for p, m in ((False, None), (True, 0), (True, 86400), (True, 31536000))]
     out += [("8.2", {"present": list(f1_trust.OTHER_HEADERS[:n]), "missing": list(f1_trust.OTHER_HEADERS[n:])}, {}, {}) for n in range(5)]
@@ -157,7 +157,8 @@ def _evidence():
         {"drawn": True}, {"kinds": ["login"]}, {"kinds": ["empty"]}, {"kinds": ["shop"]}, {"kinds": ["other"]}, {"kinds": ["comment"]}, {"kinds": ["review"]}, {"kinds": ["job"]}, {"kinds": ["unclear"]},
         {"contact": {"state": "gone", "target": "/c"}}, {"contact": {"state": "none"}, "mail": True, "phone": False}, {"contact": {"state": "none"}, "phone": False})]
     out += [("4.4", {"contact_links": [], "form_or_tel_on_target": False}, {"contact": c, **f}, {}) for c, f in (
-        ({"state": "ok", "drawn": True, "target": "/c"}, {}), ({"state": "none"}, {"home_mail": 1}), ({"state": "none"}, {"home_phone": 1}), ({"state": "none"}, {"more": 4}))]
+        ({"state": "ok", "drawn": True, "target": "/c"}, {}), ({"state": "none"}, {"home_mail": 1}), ({"state": "none"}, {"home_phone": 1}), ({"state": "none"}, {"unread": 4}), ({"state": "none"}, {"read": 1}), ({"state": "none"}, {"read": 3}), ({"state": "none"}, {"hidden": True}),
+        ({"state": "none"}, {"address": True, "unread": 2}))]
     out += [("4.6", {"hours_stated": h, "service_area_stated": False}, {"address": a, "where": "on your homepage", "later": later}, {}) for h in (True, False) for a in (True, False) for later in (True, False)]
     out += [(c, False, {"where": "on your homepage", "later": True}, {}) for c in ("4.5", "5.2", "6.1", "6.2", "6.5")]
     out += [("4.3", {"pages_checked": ["a"], "pages_with_cta": []}, {"judged": 1, "later": True}, {})]
@@ -198,14 +199,29 @@ def _all_said():
 def test_every_sentence_the_scorers_can_say():
     said = _all_said()
     assert {c for c, *_ in said} == set(ap.FIXES)
-    wordings = {"4.3", "4.5", "4.6", "5.2", "6.1", "6.5"}                                   # these can only be suggestions
+    wordings = {"4.3", "4.5", "4.6", "5.2", "6.1", "6.2", "6.5"}                            # these can only be suggestions
     assert {c for c, _k, s, *_ in said if s is not None and s < 1} == set(ap.FIXES) - {"8.7"} - wordings
-    assert {c for c, _k, s, _w, full in said if s is None and "We didn't spot" in full} >= wordings | {"6.2"}
+    assert {c for c, _k, s, _w, full in said if s is None and "We didn't spot" in full} >= wordings
     bad = [p for cid, _k, _s, _w, full in said for p in problems(full, cid)]
     assert not bad, "\n".join(dict.fromkeys(bad))
     for cid, _k, _s, why, _f in said:
         assert (why[0].isupper() or why[0].isdigit()) and why.rstrip()[-1] in ".:" or re.search(r": [^:]+$", why), (cid, why)      # full sentences
         assert ".." not in why.replace("...", "") and "  " not in why, (cid, why)
+
+
+def test_the_sentence_beside_the_grade_is_plain_for_every_problem_that_can_hold_it_down():
+    rows = {}
+    for cid, value, facts, more in _evidence():
+        d = ap.score({"checks": {cid: {"value": value, "facts": facts, "method": "m"}}, **more})["check_scores"][cid]
+        if d["score"] is not None and d["score"] < 1:
+            rows[ap.advice(cid, d)[1]] = {cid: d}
+    held = {t: ap.holds_down(r) for t, r in rows.items() if ap.holds_down(r)}
+    assert len(held) >= 12 and {h[0] for h in held.values()} == {"B", "C"}
+    two = ap.holds_down({c: d for t in list(held) for c, d in rows[t].items()})
+    for h in list(held.values()) + [two]:
+        for raw_ in (97, 80, 62, 45):
+            line = ap.grade_line(ap.grade_of(min(raw_, h[1])), raw_, h)
+            assert not problems(line, "grade line") and grade(line) <= 8.5, (grade(line), line)
 
 
 def test_findings_read_at_eighth_grade_or_lower():

@@ -8,7 +8,7 @@
   /* the checker's own levels, mapped onto the page's colors, and the words an owner sees */
   var SEVERITY_ALIASES = { major: "high", minor: "medium" };
   var SEVERITY_WORDS = { critical: "Urgent", high: "Important", medium: "Small fix", low: "Small fix" };
-  var WAKE_MESSAGE = "The checker was asleep and is waking up. That can take about a minute.";
+  var WAKE_MESSAGE = "Still working. This can take a minute or two.";
   var NETWORK_MESSAGE = "We couldn't reach the checker. Check your connection and try again in a moment.";
 
   function isHttpsUrl(value) {

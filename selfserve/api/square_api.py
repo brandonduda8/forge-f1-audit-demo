@@ -49,6 +49,8 @@ Plans (PLANS below; prices come from env, never from the browser):
   it or take it back, until it is CLAIM_LEASE_S old.
 * A subscription is ours when its plan is one create_monitor_plan() made, not only when it is
   the plan on sale today, so a new price or taking monitoring off sale never strands a subscriber.
+* An order is paid when its COMPLETED payments add up to its price: a gift card can pay a part and a card the
+  rest. A refund then goes back to each of them. Too little or too much money is told to the owner by the sweep.
 * unfinished_orders(): paid orders whose buyer is still owed a report, an email or a refund.
   Everything else that remembers this is in memory and gone after a restart. It starts from the
   payments, so checkouts nobody paid for cost nothing, however many there are.
@@ -144,8 +146,16 @@ class SquareUnavailable(Exception):
     """Square could not be reached or gave an answer we can't act on, or the server is not configured."""
 
 
+class WrongAmount(PaymentError):
+    """Our order, and money came in for it, but not the full price in USD."""
+
+
 class RefundFailed(Exception):
     """Square answered that this refund will not happen (REJECTED or FAILED). No money moved."""
+
+
+class RefundHalfway(Exception):
+    """The order was paid in several payments. Some of that money went back, and Square turned the rest down."""
 
 
 def _test_mode():
@@ -191,10 +201,25 @@ def plan_info(plan_id):
             "available": plan_id != "monitor" or bool(monitor_variation_id())}
 
 
+WEBHOOK_PATH = "/api/square/webhook"
+
+
+def webhook_problem():
+    """What is wrong with the settings for Square's payment notices, or ""."""
+    if not os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY"):
+        return "SQUARE_WEBHOOK_SIGNATURE_KEY is not set"
+    url = os.environ.get("SQUARE_WEBHOOK_URL", "")
+    if not url:
+        return "SQUARE_WEBHOOK_URL is not set"
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(:\d+)?" + WEBHOOK_PATH, url):
+        return "SQUARE_WEBHOOK_URL is set but can't be right: it must be https://, your API's address and " + WEBHOOK_PATH
+    return ""
+
+
 def webhook_ready():
     """Square can tell us about payments: without that, a buyer who closes the tab right after
     paying gets no report and no email."""
-    return bool(os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY") and os.environ.get("SQUARE_WEBHOOK_URL"))
+    return not webhook_problem()
 
 
 def public_plans():
@@ -284,7 +309,9 @@ def checkout_url_ok(url):
 
 
 def _order_meta(website, plan, cents):
-    meta = {"apex": MARKER, "website": website[:META_VALUE_MAX], PRICE_KEY: str(cents)}
+    if len(website) > META_VALUE_MAX:      # cut short it would be another address: the buyer would pay for the wrong page
+        raise PaymentError("That web address is too long.")
+    meta = {"apex": MARKER, "website": website, PRICE_KEY: str(cents)}
     if plan != "checkup":          # an order without "plan" is a checkup (older orders have none)
         meta["plan"] = plan
     return meta
@@ -309,6 +336,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
             "description": "Apex Forge " + _short(info["label"]),
             "checkout_options": options,
             "payment_note": (_short(info["label"]) + ": " + website)[:500]}
+    meta = _order_meta(website, plan, info["first_cents"])
     if plan == "monitor":
         # Square: subscription payment links take quick_pay only, and price_money should
         # equal the price of the plan's first priced phase (here the first month).
@@ -321,7 +349,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
             "location_id": loc,
             "line_items": [{"name": _short(info["label"]), "quantity": "1",
                             "note": website[:500], "base_price_money": money}],
-            "metadata": _order_meta(website, plan, money["amount"]),
+            "metadata": meta,
         }
     code, out = _request("POST", "/v2/online-checkout/payment-links", body)
     if code != 200:
@@ -330,7 +358,7 @@ def create_checkout(website, redirect_url, plan="checkup"):
     url, order_id = link.get("url") or "", link.get("order_id") or ""
     if not checkout_url_ok(url) or not ORDER_RE.match(order_id):
         raise SquareUnavailable("Square returned an unexpected checkout link")
-    if plan == "monitor" and not _tag_link_order(order_id, website, plan, money["amount"]):
+    if plan == "monitor" and not _set_meta(order_id, meta):
         _delete_link(link.get("id") or "")
         raise SquareUnavailable("could not record the website on the subscription order")
     return url, order_id
@@ -388,11 +416,6 @@ def _set_meta(order_id, new):
         return _update_meta(order_id, lambda _meta: new)[0] == "ok"
     except SquareUnavailable:
         return False
-
-
-def _tag_link_order(order_id, website, plan, cents):
-    """Write the website, plan and price onto the order a quick_pay link made. True when kept."""
-    return _set_meta(order_id, _order_meta(website, plan, cents))
 
 
 def _delete_link(link_id):
@@ -652,24 +675,56 @@ def subscription_is_current(sub, now=None):
     return bool(re.match(r"^\d{4}-\d{2}-\d{2}$", ctd)) and ctd >= _today(now)
 
 
+PAY_KEEP = ("id", "order_id", "location_id", "status", "created_at", "customer_id", "buyer_email_address")
+
+
+def _slim(pay):
+    """What we use of a payment. Square's own object is ten times as big, and the sweep reads up to 50,000."""
+    out = {k: pay[k] for k in PAY_KEEP if pay.get(k)}
+    out["amount_money"] = pay.get("amount_money") or {}
+    for k in ("refunded_money", "refund_ids"):
+        if pay.get(k):
+            out[k] = pay[k]
+    return out
+
+
+def _as_one(pays):
+    """The finished payments of one order, read as one: nearly always it is one, but a gift card can pay a part and
+    a card the rest. The amounts are the sums, the time is the newest one's (that is when the price was
+    paid in full), and "parts" keeps each payment, because each is refunded by itself (see refund)."""
+    pays = sorted(pays, key=lambda p: _parse_time(p.get("created_at")), reverse=True)
+    one = dict(pays[0], parts=pays)
+    if len(pays) > 1:
+        kinds = {(p.get("amount_money") or {}).get("currency") for p in pays}
+        cur = kinds.pop() if len(kinds) == 1 else "mixed"
+        for k in ("amount_money", "refunded_money"):
+            one[k] = {"amount": sum(_money(p.get(k)) for p in pays), "currency": cur}
+        one["refund_ids"] = [i for p in pays for i in p.get("refund_ids") or []]
+        for k in ("customer_id", "buyer_email_address"):
+            one[k] = next((p[k] for p in pays if p.get(k)), "")
+    return one
+
+
 def _paid_payment(order, pending=None):
-    """The COMPLETED payment that paid this order, or None. pending: a list that gets the
-    payments that are made but not finished (a bank transfer takes days)."""
-    for t in order.get("tenders") or []:
-        pid = t.get("payment_id") or t.get("id")
+    """The COMPLETED payments that paid this order, as one (see _as_one), or None. pending: a list that gets
+    the payments that are made but not finished (a bank transfer takes days)."""
+    done = []
+    for pid in dict.fromkeys(t.get("payment_id") or t.get("id") for t in order.get("tenders") or []):
         if not pid or not ORDER_RE.match(pid):
             continue
         code, out = _request("GET", "/v2/payments/" + urllib.parse.quote(pid))
-        if code != 200:
+        if code == 404:
             continue
+        if code != 200:                      # without this one we can't say how much was paid
+            raise SquareUnavailable(f"Square answered {code} for a payment")
         pay = out.get("payment") or {}
         if pay.get("order_id") != order.get("id"):
             continue
         if pay.get("status") == "COMPLETED":
-            return pay
-        if pay.get("status") in ("PENDING", "APPROVED") and pending is not None:
+            done.append(pay)
+        elif pay.get("status") in ("PENDING", "APPROVED") and pending is not None:
             pending.append(pay)
-    return None
+    return _as_one(done) if done else None
 
 
 def _money(m):
@@ -768,6 +823,10 @@ def _invoice_payment(sub, cust, loc):
     return pay
 
 
+PENDING_MSG = ("Your payment is still being processed. Bank transfers can take a few business days. "
+               "Keep this link: your report will be here once the payment has cleared.")
+
+
 def get_paid_order(order_id, now=None):
     if not ORDER_RE.match(order_id or ""):
         raise PaymentError("This link is missing a valid payment reference.")
@@ -795,17 +854,19 @@ def get_paid_order(order_id, now=None):
             if found_sub and (subscription_is_current(found_sub, now) or outcome["refund_wanted"]):
                 pay, via = _invoice_payment(found_sub, cust, loc), "invoice"
     if not pay and pending:
-        raise PaymentPending("Your payment is still being processed. Bank transfers can take a few business days. "
-                             "Keep this link: your report will be here once the payment has cleared.")
+        raise PaymentPending(PENDING_MSG)
     if not pay:
         raise NotPaidYet("We couldn't find a completed payment for this link.")
     if not _amount_ok(pay, plan, meta):
-        raise PaymentError("We couldn't find a completed payment for this link.")
+        if pending:                          # the rest is on its way
+            raise PaymentPending(PENDING_MSG)
+        raise WrongAmount("We received a payment for this order, but not its full price. Write to us and we'll sort it out.")
     website = (meta.get("website") or "").strip()
     if not website:
         raise PaymentError("No website was entered at checkout.")
     amount = _money(pay.get("amount_money"))
-    back = _refund_status(pay)
+    parts = [dict(_refund_status(p), id=p.get("id"), amount=_money(p.get("amount_money"))) for p in pay["parts"]]
+    back = {k: sum(p[k] for p in parts) for k in ("back", "failed")}
     created = _parse_time(pay.get("created_at"))
     cust = pay.get("customer_id") or order.get("customer_id") or ""
     pinned = meta.get("apex_subscription_id") or ""
@@ -814,7 +875,8 @@ def get_paid_order(order_id, now=None):
             pinned = found_sub["id"]
     paid = {"order_id": order_id, "website": website, "payment_id": pay.get("id"),
             "amount": amount, "created": created, "buyer_email": _email_for(pay, cust),
-            "refunded": back["full"], "refunded_cents": back["back"], "failed_refunds": back["failed"],
+            "refunded": back["back"] >= amount > 0, "refunded_cents": back["back"], "failed_refunds": back["failed"],
+            "parts": parts,
             **outcome, "plan": plan,
             "customer_id": cust,
             "order_created": _parse_time(order.get("created_at")) or created,
@@ -824,7 +886,7 @@ def get_paid_order(order_id, now=None):
             "monitor_state": decode_monitor_state(meta.get(MON_KEY)),
             "paid_via": via}
     # a refund the buyer asked for and hasn't got never expires: they are still owed
-    owed = outcome["refund_wanted"] and not back["full"]
+    owed = outcome["refund_wanted"] and not paid["refunded"]
     if (now or time.time()) - created > MAX_AGE_S and not owed:
         sub = subscription_for_order(paid, now=now) if plan == "monitor" else None
         if not sub or not sub["current"]:
@@ -832,29 +894,46 @@ def get_paid_order(order_id, now=None):
     return paid
 
 
-def _refund_key(paid, cents):
+def _refund_key(paid, cents, part=None):
     """The same for every retry of one refund (also from another server), new once an attempt was
-    turned down or the amount changed. Square answers a repeated key with the first answer."""
+    turned down or the amount changed. Square answers a repeated key with the first answer. part: which
+    payment, when the order was paid in several."""
     what = "|".join(str(x) for x in (paid["order_id"], paid.get("refund_attempt") or 0,
-                                     paid.get("failed_refunds") or 0, cents))
+                                     (part or paid).get("failed" if part else "failed_refunds") or 0, cents)
+                    + ((part["id"],) if part else ()))
     return "apex-refund-" + hashlib.sha256(what.encode()).hexdigest()[:32]
 
 
 def refund(paid):
     """Refund what is left of the payment. Returns 'succeeded' or 'pending'. Raises
     RefundFailed when Square says no money will move, SquareUnavailable when we can't tell
-    (press again: the same refund is never made twice). Needs a claim_refund made just before."""
-    pid = paid.get("payment_id")
-    if not pid or not ORDER_RE.match(pid):
+    (press again: the same refund is never made twice). Needs a claim_refund made just before.
+    An order paid in several payments gets each of them back. RefundHalfway: some went back and the rest was
+    turned down, so this order may never get its report again and a person has to finish it."""
+    parts = paid.get("parts") or [{"id": paid.get("payment_id"), "amount": paid["amount"],
+                                   "back": paid.get("refunded_cents") or 0, "failed": paid.get("failed_refunds") or 0}]
+    if not all(p["id"] and ORDER_RE.match(p["id"]) for p in parts):
         raise PaymentError("This payment can't be refunded automatically.")
+    got = []
+    for p in parts:
+        left = int(p["amount"]) - int(p["back"])
+        if left <= 0:
+            continue
+        try:
+            got.append(_refund_part(paid, p["id"], left, _refund_key(paid, left, p if len(parts) > 1 else None)))
+        except RefundFailed:
+            if len(parts) > 1 and (got or any(x["back"] for x in parts)):
+                raise RefundHalfway() from None
+            raise
+    return "pending" if "pending" in got else "succeeded"
+
+
+def _refund_part(paid, pid, cents, key):
     if time.monotonic() - paid.get("claimed", float("-inf")) > CLAIM_USE_S:
         raise SquareUnavailable("no fresh claim_refund for this order")
-    left = int(paid["amount"]) - int(paid.get("refunded_cents") or 0)
-    if left <= 0:
-        return "succeeded"
-    body = {"idempotency_key": _refund_key(paid, left),
+    body = {"idempotency_key": key,
             "payment_id": pid,
-            "amount_money": {"amount": left, "currency": "USD"},
+            "amount_money": {"amount": cents, "currency": "USD"},
             "reason": "Website could not be checked (automatic refund)"}
     code, out = _request("POST", "/v2/refunds", body)
     if code == 200:
@@ -1176,6 +1255,7 @@ def _monitored_by(cust, subs, loc, now, out):
 SETTLE_S = 120                 # Square's own notice gets this long to start a report first
 OWED_DAYS = 35                 # how far back we look for people who are owed a report or an email
 REFUND_DAYS = 180              # ...and, now and then, for a refund that never got through
+ODD_MONEY_S = 3600             # money that isn't the full price: the rest gets this long to come in
 
 
 def unfinished_orders(now=None, days=OWED_DAYS, info=None):
@@ -1187,18 +1267,26 @@ def unfinished_orders(now=None, days=OWED_DAYS, info=None):
     days: how many days of payments to read; only refunds are looked for past OWED_DAYS.
     info, when given, gets: "paid" (every paid order of ours we read), "again" (when something that is
     still too fresh to touch is due, or None), "truncated" (Square had more payments than we
-    read) and "hand" (rows only a person can settle, with "why": "closed" or "late").
+    read), "sales" ({order_id: when it was paid}, for the same orders as "paid") and "hand" (rows only a person
+    can settle, with "why": "closed", "late", "short": less than the price came in, or "twice": more did).
     It costs a request per 100 payments, one per 100 orders and one for subscriptions; more only
-    for people who are owed something."""
+    for people who are owed something. A page is reduced to what is ours before the next one is read, so
+    a busy shop's other sales take no memory."""
     now = now or time.time()
     _, _, loc = _cfg()
     info = {} if info is None else info
-    info.update(paid=[], again=None, hand=[], truncated=False)
-    paid = {}
-    for pay in _list_payments(now - days * 86400, now, info=info, pages=MAX_PAYMENT_PAGES):
-        if pay.get("status") == "COMPLETED" and pay.get("order_id"):
-            paid.setdefault(pay["order_id"], pay)
-    pairs = [(o, paid[oid]) for oid, o in _our_orders(paid).items()]
+    info.update(paid=[], sales={}, again=None, hand=[], truncated=False)
+    ours, money, unfinished = {}, {}, set()
+    for page in _payment_pages(now - days * 86400, now, info=info, pages=MAX_PAYMENT_PAGES):
+        got = {}
+        for pay in page:
+            if pay.get("order_id") and pay.get("status") in ("COMPLETED", "PENDING", "APPROVED"):
+                got.setdefault(pay["order_id"], []).append(pay)
+        for oid, o in _our_orders(got).items():
+            ours[oid] = {k: o[k] for k in ORDER_KEEP if o.get(k)}
+            unfinished.update(p["order_id"] for p in got[oid] if p["status"] != "COMPLETED")
+            money.setdefault(oid, []).extend(p for p in got[oid] if p["status"] == "COMPLETED")
+    pairs = [(o, _as_one(money[oid])) for oid, o in ours.items() if money[oid]]
     try:
         pairs += _paid_by_invoice(loc, now, pairs)
     except SquareUnavailable:                # everyone else still gets what they are owed
@@ -1207,6 +1295,10 @@ def unfinished_orders(now=None, days=OWED_DAYS, info=None):
     for order, pay in pairs:
         try:
             info["paid"].append(order["id"])
+            info["sales"][order["id"]] = _parse_time(pay.get("created_at"))
+            why = _odd_money(order, pay, now)
+            if why and order["id"] not in unfinished and not info["truncated"]:
+                info["hand"].append(dict(_row(order, pay), kind="", why=why))
             row = _owed_to(order, pay, now, info)
         except Exception as e:               # one odd order must not hide the others
             sys.stderr.write(f"sweep: an order could not be read ({type(e).__name__})\n")
@@ -1214,6 +1306,33 @@ def unfinished_orders(now=None, days=OWED_DAYS, info=None):
         if row:
             out.append(row)
     return out
+
+
+ORDER_KEEP = ("id", "state", "customer_id", "created_at", "metadata")
+
+
+def _row(o, pay):
+    return {"order_id": o["id"], "created": _parse_time(pay.get("created_at")),
+            "website": ((o.get("metadata") or {}).get("website") or "").strip(), "amount": _money(pay.get("amount_money")),
+            "currency": (pay.get("amount_money") or {}).get("currency") or ""}
+
+
+def _odd_money(o, pay, now):
+    """"short" when what came in for this order isn't its full price in USD, "twice" when several payments
+    are more than it, else "". Only when the order says what it asked, the owner hasn't closed it, and the money
+    is still here; and not at the far end of what we read, where a part of the money may be out of sight."""
+    meta, age = o.get("metadata") or {}, now - _parse_time(pay.get("created_at"))
+    plan = _plan_of(meta)
+    if (not plan or not meta.get(PRICE_KEY) or not ODD_MONEY_S < age < (OWED_DAYS - 1) * 86400
+            or str(o.get("state") or "").upper() in ("COMPLETED", "CANCELED")):
+        return ""
+    enough = _amount_ok(pay, plan, meta)
+    if enough and (len(pay["parts"]) < 2 or _money(pay["amount_money"]) <= _asked_cents(meta, plan)):
+        return ""
+    back = _refund_status(pay)
+    if back["full"] or (enough and _money(pay["amount_money"]) - back["back"] <= _asked_cents(meta, plan)):
+        return ""
+    return "twice" if enough else "short"
 
 
 def _owed_to(o, pay, now, info):
@@ -1237,8 +1356,7 @@ def _owed_to(o, pay, now, info):
         due = max(due, _mailing(meta)[1] + MAIL_LEASE_S)
     if not kind or (pay.get("refund_ids") and _is_going_back(pay)):
         return None
-    row = {"order_id": o["id"], "kind": kind, "created": created, "website": (meta.get("website") or "").strip(),
-           "amount": _money(pay.get("amount_money"))}
+    row = dict(_row(o, pay), kind=kind)
     if str(o.get("state") or "").upper() in ("COMPLETED", "CANCELED"):
         if kind != "email":                  # we can't write on it, so nothing we do for it would be remembered
             info["hand"].append(dict(row, why="closed"))
@@ -1359,9 +1477,10 @@ def cancel_subscription(subscription_id, pinned=""):
 
 # ---------------------------------------------------------------- numbers for the owner
 
-def _list_payments(begin, end, info=None, pages=None):
+def _payment_pages(begin, end, info=None, pages=None):
+    """The payments at our location, newest first, a page (up to 100) at a time and slim."""
     _, _, loc = _cfg()
-    cursor, rows = None, []
+    cursor = None
     for _ in range(pages or MAX_PAGES * 5):
         q = {"begin_time": _iso(begin), "end_time": _iso(end), "location_id": loc,
              "limit": "100", "sort_order": "DESC"}
@@ -1370,14 +1489,13 @@ def _list_payments(begin, end, info=None, pages=None):
         code, out = _request("GET", "/v2/payments?" + urllib.parse.urlencode(q))
         if code != 200:
             raise SquareUnavailable(f"Square answered {code}")
-        rows.extend(out.get("payments") or [])
-        cursor = out.get("cursor")
+        page, cursor = [_slim(p) for p in out.get("payments") or []], out.get("cursor")
+        del out
+        yield page
         if not cursor:
-            break
-    else:
-        if cursor and info is not None:
-            info["truncated"] = True
-    return rows
+            return
+    if info is not None:
+        info["truncated"] = True
 
 
 def _host(website):
@@ -1416,7 +1534,7 @@ def _renewal_cents(variation_id):
 def sales_summary(days=30, now=None):
     """Sales of OUR checkout orders over the last `days` days, read from Square.
 
-    Counts each COMPLETED USD payment created in the window whose order carries our marker.
+    Counts each order of ours with COMPLETED USD payments created in the window.
     Monthly renewals are charged by Square's subscription billing on orders we didn't
     make, so they are not in gross; they show up as active_subscriptions / mrr_cents.
     active_subscriptions: current subscriptions (ACTIVE, charged through today) that will
@@ -1428,21 +1546,23 @@ def sales_summary(days=30, now=None):
     days = max(1, min(int(days), 366))
     now = now or time.time()
     info = {"truncated": False}
-    payments = _list_payments(now - days * 86400, now, info=info)
-    orders = _our_orders(p.get("order_id") for p in payments if p.get("status") == "COMPLETED")
+    orders, money = {}, {}
+    for page in _payment_pages(now - days * 86400, now, info=info):
+        page = [p for p in page if p.get("status") == "COMPLETED"]
+        found = _our_orders(p.get("order_id") for p in page)
+        orders.update(found)
+        for p in page:
+            if p.get("order_id") in found:
+                money.setdefault(p["order_id"], []).append(p)
     by_plan = {p: {"count": 0, "gross_cents": 0} for p in PLANS}
     gross = refunded = count = 0
     recent = []
-    for pay in payments:
-        o = orders.get(pay.get("order_id") or "")
-        money = pay.get("amount_money") or {}
-        if not o or pay.get("status") != "COMPLETED" or money.get("currency") != "USD":
+    for oid, o in orders.items():
+        pay, plan = _as_one(money[oid]), _plan_of(o.get("metadata"))
+        if not plan or pay["amount_money"].get("currency") != "USD":
             continue
-        plan = _plan_of(o.get("metadata"))
-        if not plan:
-            continue
-        amt = int(money.get("amount") or 0)
-        ref = max(0, min(amt, int(((pay.get("refunded_money") or {}).get("amount")) or 0)))
+        amt = _money(pay["amount_money"])
+        ref = max(0, min(amt, _money(pay.get("refunded_money"))))
         count += 1
         gross += amt
         refunded += ref
@@ -1502,7 +1622,7 @@ def find_orders(email, now=None, max_pages=5):
         if not cursor:
             break
     found = []
-    for oid in hits[:10]:
+    for oid in list(dict.fromkeys(hits))[:10]:
         try:
             p = get_paid_order(oid, now=now)
         except PaymentError:
@@ -1666,6 +1786,8 @@ def _check_setup(res):
     if mon["first_cents"] < plan_info("checkup")["cents"]:
         res.append(("WARN", "the first month of monitoring costs less than a Website Checkup, "
                             "so monitoring undercuts the Checkup"))
+    if os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY") and os.environ.get("SQUARE_WEBHOOK_URL") and webhook_problem():
+        res.append(("FAIL", webhook_problem()))
     for k in ("SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL"):
         res.append(("OK", f"{k} is set") if os.environ.get(k) else
                    ("FAIL" if env == "production" else "WARN",

@@ -1,4 +1,6 @@
 """audit_pipeline.score(): pinned rubric thresholds, categories, grade."""
+import re
+
 import pytest
 
 import audit_pipeline as ap
@@ -13,7 +15,7 @@ def s(cid, value):
     return ap.score({"checks": {cid: {"value": value, "method": "m"}}})["check_scores"][cid]
 
 
-@pytest.mark.parametrize("ms,want", [(0, 1), (599, 1), (600, 0.5), (1499, 0.5), (1500, 0), (4000, 0)])
+@pytest.mark.parametrize("ms,want", [(0, 1), (799, 1), (800, 0.5), (1499, 0.5), (1500, 0), (4000, 0)])
 def test_ttfb_thresholds(ms, want):
     assert s("1.1", ms)["score"] == want
 
@@ -175,11 +177,63 @@ def test_perfect_site_scores_100_grade_a():
 def test_weighted_total_and_grade():
     e = all_pass_evidence()
     e["checks"]["5.2"]["value"] = False          # only a suggestion: Reviews isn't in the grade then
-    e["checks"]["2.1"]["value"] = False          # Mobile 50  -> -10
+    e["checks"]["2.4"]["value"] = []             # Mobile 50  -> -10
     res = ap.score(e)
     assert res["categories"]["Reviews"]["score"] is None
     assert res["categories"]["Mobile"]["score"] == 50
     assert res["total"] == 89 and res["grade"] == "B"                    # 80 of the 90 points left
+    assert res["grade_line"] == ap.GRADE_LINES["B"]
+
+
+NOINDEX = {"value": {"robots": 200, "sitemap_xml": 200}, "facts": {"blocked": ["noindex"]}, "method": "m"}
+HTTP = {"value": {"https": False, "cert": None}, "facts": {"https_works": False}, "method": "m"}
+CERT = {"value": {"days_left": 12, "expires": "2027-01-05T00:00:00", "lifetime_days": 90, "left_share": 0.13}, "method": "m"}
+ENV = {"value": {"checked": ["/.env"], "exposed": [{"path": "/.env", "type": "text/plain"}]}, "method": "m"}
+NO_WAY = {"value": {"contact_links": [], "form_or_tel_on_target": False}, "facts": {"contact": {"state": "none"}, "read": 2}, "method": "m"}
+DEAD_CONTACT = {"value": {"contact_links": ["/c"], "form_or_tel_on_target": False}, "facts": {"contact": {"state": "gone", "target": "/c"}, "home_phone": True}, "method": "m"}
+
+
+@pytest.mark.parametrize("cid,row,more,grade,most,word", [
+    ("3.8", NOINDEX, {}, "C", 74, "urgent"), ("3.7", HTTP, {"https_error": "expired"}, "C", 74, "urgent"), ("8.3", {**CERT, "value": {**CERT["value"], "days_left": 3, "left_share": 0.03}}, {}, "C", 74, "urgent"),
+    ("8.4", ENV, {}, "C", 74, "urgent"), ("4.4", NO_WAY, {}, "C", 74, "urgent"), ("3.7", HTTP, {}, "B", 89, "important"), ("8.3", CERT, {}, "B", 89, "important"), ("4.4", DEAD_CONTACT, {}, "B", 89, "important")])
+def test_a_problem_that_matters_more_than_its_points_holds_the_grade_down(cid, row, more, grade, most, word):
+    """The letter, the number and the sentence agree, and the sentence names the problem and says what the points add up to."""
+    e = {**all_pass_evidence(), **more}
+    e["checks"][cid] = row
+    res = ap.score(e)
+    assert (res["grade"], res["total"]) == (grade, most) and ap.grade_of(res["total"]) == grade
+    title = ap.advice(cid, res["check_scores"][cid])[1]
+    assert f"one {word} problem holds your grade down: {title}." in res["grade_line"] and f"no more than a {grade}." in res["grade_line"]
+    assert re.match(r"Our checks add up to (9\d|100) out of 100\.", res["grade_line"]) and "does well on almost everything" not in res["grade_line"]
+    md = ap.build_report("x", "https://x.example/", e, res, "2026-12-24", "x.example", variant="selfserve")
+    assert f"## YOUR GRADE: {grade} ({most} out of 100)" in md and ap._md_text(title) in md.split("## DO TH")[0] and "does well on almost everything" not in md
+
+
+def test_the_grade_is_only_ever_held_down():
+    e = all_pass_evidence()
+    e["checks"].update({"3.8": NOINDEX, "3.7": HTTP, "4.4": NO_WAY})
+    res = ap.score(e)
+    assert res["total"] == 74 and "But 2 urgent problems hold your grade down. The first one: " in res["grade_line"]      # no https is not counted with the urgent ones
+    for c in ("1.1", "1.5"):
+        e["checks"][c]["value"] = 9000 if c == "1.1" else {"est_total_bytes": 9 * MB, "html_bytes": 1, "n_resources": 3}
+    for c, v in (("2.1", False), ("2.4", []), ("3.1", {"title": "", "len": 0}), ("3.3", {"h1_count": 0, "h1s": []}), ("4.2", {"n_forms": 0, "forms": []}), ("6.4", {})):
+        e["checks"][c]["value"] = v
+    low = ap.score(e)
+    assert low["total"] < 60 and low["grade_line"] == ap.GRADE_LINES[low["grade"]]                       # already lower: nothing to explain
+    e = all_pass_evidence()
+    e["checks"].update({"3.7": HTTP, "2.4": {"value": [], "method": "m"}})
+    res = ap.score(e)
+    assert res["grade"] == "B" and res["grade_line"].endswith('Start with this one: Browsers call your website "Not secure" (no https).')
+    for minor in ("8.5", "8.6"):                                                                          # important, but no reason to hold anything down
+        e = all_pass_evidence()
+        e["checks"][minor] = {"value": {"domain": "x.example", "count": 0, "all": None, "policy": None}, "method": "m"}
+        assert ap.score(e)["grade"] == "A"
+
+
+def test_a_site_hidden_from_google_is_urgent():
+    for by in ("noindex", "robots.txt"):
+        d = ap.score({"checks": {"3.8": {**NOINDEX, "facts": {"blocked": [by]}}}})["check_scores"]["3.8"]
+        assert d["score"] == 0 and ap.advice("3.8", d)[0] == "CRITICAL"
 
 
 def test_report_from_fixture(fake_web, tmp_path):

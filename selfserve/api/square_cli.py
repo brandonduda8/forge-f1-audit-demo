@@ -93,7 +93,7 @@ def cmd_plans(_args, out):
     if pay.env_name() == "production" and not (
             pay.webhook_ready() and mailer.owner() and mailer.works() and vault.chosen() and vault.works()):
         print("NOTE nothing is on sale yet: buyer emails, the webhook and saving reports must work first "
-              "(as seen from this terminal's settings)", file=out)
+              "(as seen from this terminal's settings). /health?deep=1 on the API says what the server itself is missing", file=out)
     return 0
 
 

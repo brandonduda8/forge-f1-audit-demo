@@ -60,15 +60,20 @@ def fresh_server():
         for d in (server._reports, server._pdfs, server._fatal, server._refunded, server._not_ours,
                   server._ready_sent, server._hits, server._inflight, server._finished, server._misses,
                   server._prewarming, server._sending, server._unsure, server._orders_met, server._orders_paid,
-                  server._owed, server._taken_up, server._done, server._rooms):
+                  server._owed, server._taken_up, server._done, server._rooms, server._sales, server._book,
+                  server._hops_seen, server._handed):
             d.clear()
         server._paid_waiting = 0
         server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
-                             partial=False)                       # tried: no sweep unless a test asks
-        server._notices.update(accepted=0, rejected=0)
+                             partial=False, read=0.0)             # tried: no sweep unless a test asks
+        server._notices.update(last=0.0, bad=0.0, read=False)
+        server._watch.update(seen=0.0, told=False, saved=0.0)
+        server._look["next"] = time.time() + 10 ** 6              # and no look at itself either
+        server._book_read[0] = False
         server._last_status = None
         server._status.clear()
     server.mailer._alerted.clear()
+    server.mailer._refused.clear()
     server.jobs.clear()
 
 
@@ -926,7 +931,7 @@ def test_waiting_for_one_report_has_an_end(sq, site, monkeypatch):
     ("/api/dashboard?order_id=" + oid("NOBODY"), None, "order-ip"),
     ("/api/cancel", {"order_id": oid("NOBODY")}, "order-ip"),
     ("/api/refund", {"order_id": oid("NOBODY")}, "order-ip"),
-    ("/api/check", {"url": "nope"}, "free-ip"),
+    ("/api/check", {"url": "bobs-roofing.example"}, "free-ip"),
     ("/api/find", {"email": "a@b.example", "website": "b.example"}, "find-ip"),
     ("/api/checkout", {"url": "bobs-roofing.example"}, "checkout-ip")])
 def test_every_visitor_limit_is_per_visitor(sq, site, api, monkeypatch, path, body, bucket):

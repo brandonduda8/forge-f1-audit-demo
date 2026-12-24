@@ -117,7 +117,9 @@ The pages are for busy shop owners. `tests/test_site.py` checks every page an ow
 
 The report's own words live in `audit-demo/audit_pipeline.py`. `report.js` repeats the grade sentences, the
 severity words, the mark before "Send this to your web person" and the rule for the first three things;
-`tests/test_plain_words.py` checks that they match. A free check without a grade (`limited`) shows the reason
+`tests/test_plain_words.py` checks that they match. The sentence beside the grade comes with the result as
+`grade_line` (top level in the free check, `report.grade_line` in the report) and names a problem that holds the grade down; the
+repeated sentences are for reports from before it. A free check without a grade (`limited`) shows the reason
 first, then the little that was checked, and no way to buy.
 
 ## Security notes

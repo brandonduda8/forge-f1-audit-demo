@@ -95,7 +95,9 @@ def field_labels(soup):
 
 
 def heading_order(soup):
-    levels = [int(h.name[1]) for h in soup.find_all(re.compile(r"^h[1-6]$"))]
+    # a page may give a headline another level than its tag has (aria-level): software goes by that one
+    said = [(h, str(h.get("aria-level") or "").strip()) for h in soup.find_all(re.compile(r"^h[1-6]$"))]
+    levels = [int(a) if re.fullmatch(r"[1-6]", a, re.A) else int(h.name[1]) for h, a in said]
     skips = []
     for a, b in zip(levels, levels[1:]):
         if b > a + 1:

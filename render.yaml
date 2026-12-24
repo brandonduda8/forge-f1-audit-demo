@@ -10,11 +10,16 @@
 # The old one-click demo service (forge-audit-demo) was removed from this blueprint on purpose:
 # it handed out the full PDF report free, which would undercut the $29 checkup. Its code is unchanged.
 
+# "sync: false" means: Render asks you for it once, and what you type stays. A value written here is put back
+# every time this file changes, so nothing you may want to change in the dashboard is written here.
+# autoDeployTrigger: checksPass puts a new version live only when its checks on GitHub are green.
+
 services:
   - type: web
     name: apex-checkup-api
     runtime: python
     plan: free
+    autoDeployTrigger: checksPass
     buildCommand: pip install -r requirements.txt
     startCommand: python selfserve/api/server.py
     healthCheckPath: /health
@@ -23,12 +28,12 @@ services:
         value: 3.12.7
       - key: TRUST_PROXY
         value: "1"
-      - key: TRUSTED_PROXY_HOPS     # measure it once the server runs (selfserve/LAUNCH.md, step 6); it stops people faking their address
+      - key: TRUSTED_PROXY_HOPS     # measure it once the server runs (selfserve/LAUNCH.md, step 3); nothing real is sold without it
         sync: false
       - key: SITE_ORIGIN            # https address of the static site, e.g. https://apex-checkup.onrender.com
         sync: false
       - key: SQUARE_ENV             # sandbox while testing, production to go live
-        value: sandbox
+        sync: false
       - key: SQUARE_ACCESS_TOKEN    # from the Square Developer Console (sandbox token first)
         sync: false
       - key: SQUARE_LOCATION_ID     # the location that takes the payments
@@ -47,8 +52,8 @@ services:
         value: "2900"
       - key: SQUARE_MONITOR_PLAN_VARIATION_ID   # printed by create-monitor-plan; monitoring stays hidden until set
         sync: false
-      - key: SELLING                # only "on" sells; "off" stops new sales at once (people who already paid keep everything)
-        value: "on"
+      - key: SELLING                # on; only "on" sells, "off" stops new sales at once (people who already paid keep everything)
+        sync: false
       - key: ADMIN_TOKEN            # your owner page password, 24+ random characters; admin is off without it
         sync: false
       - key: REPORT_STORE           # s3: finished reports are saved outside this server, whose disk is wiped; nothing real is sold without it
@@ -63,9 +68,9 @@ services:
         sync: false
       - key: S3_SECRET
         sync: false
-      - key: MAIL_BACKEND           # off, or smtp once the values below are set; with production Square nothing is sold until these emails work
-        value: "off"
-      - key: SMTP_HOST              # only when MAIL_BACKEND=smtp; must accept mail on SMTP_PORT, e.g. smtp-relay.brevo.com
+      - key: MAIL_BACKEND           # emails go out once the values below are filled in; with production Square nothing is sold until they do
+        value: smtp
+      - key: SMTP_HOST              # must accept mail on SMTP_PORT, e.g. smtp-relay.brevo.com
         sync: false
       - key: SMTP_PORT              # Render's free servers block 25, 465 and 587; Brevo (free plan) also takes mail on 2525
         value: "2525"
@@ -83,6 +88,7 @@ services:
   - type: web
     name: apex-checkup
     runtime: static
+    autoDeployTrigger: checksPass
     rootDir: selfserve/site
     # publish only the pages, never tests or notes
     buildCommand: python3 build_config.py --publish public

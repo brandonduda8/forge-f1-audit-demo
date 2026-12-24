@@ -27,7 +27,7 @@ jobs:
         run: |
           set -u
           if [ -z "${APEX_API_BASE:-}" ] || [ -z "${APEX_ADMIN_TOKEN:-}" ]; then
-            echo "APEX_API_BASE or APEX_ADMIN_TOKEN is not set: nothing to do."
+            echo "::notice title=No monthly checks::APEX_API_BASE or APEX_ADMIN_TOKEN is not set, so nothing was re-checked. That's fine until you sell Monthly Monitoring (selfserve/LAUNCH.md, step 6)."
             exit 0
           fi
           case "$APEX_API_BASE" in

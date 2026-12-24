@@ -241,6 +241,28 @@ test("report: the first things are the most important, then the quickest, from e
   assert.ok(text.includes("Urgent") && !/CRITICAL|MAJOR|MINOR/.test(text), "words an owner knows");
 });
 
+test("the sentence beside the grade is the checker's own, in the free check and the report, and stays text", () => {
+  const line = 'Our checks add up to 97 out of 100. But one urgent problem holds your grade down: Your website tells Google to stay away. Until it is fixed, we give no more than a C.';
+  const rep = { categories: [], findings: [], sections: [], passed: [], not_measured: [], grade_line: line };
+  const text = R.renderReport(doc, { ...REPORT, grade: "C", score: 74, report: rep }, cfg, SID).textContent;
+  assert.ok(text.includes("Your grade: C (74 out of 100)" + line), text);
+  assert.ok(!text.includes(R.GRADE_LINES.c), "one sentence, not two");
+  const old = R.renderReport(doc, { ...REPORT, report: { ...rep, grade_line: undefined } }, cfg, SID).textContent;
+  assert.ok(old.includes(R.GRADE_LINES.c), "a report saved before the checker sent one still has a sentence");
+  const free = { ok: true, site: "x.example", score: 74, grade: "C", failing: 1, passed: 1, not_measured: 20, top: [{ severity: "CRITICAL", title: "Your website tells Google to stay away" }] };
+  assert.ok(A.renderMiniResult(doc, { ...free, grade_line: line }, cfg).textContent.includes("74/100" + line));
+  assert.equal(serialize(A.renderMiniResult(doc, free, cfg)).includes("data-grade-line"), false);
+  for (const node of [A.renderMiniResult(doc, { ...free, grade_line: EVIL }, cfg), R.renderReport(doc, { ...REPORT, report: { ...rep, grade_line: EVIL } }, cfg, SID)]) assertNoInjectedMarkup(node);
+});
+
+test("report and dashboard say what the link itself can do", () => {
+  const rep = R.renderReport(doc, REPORT, cfg, SID).textContent;
+  assert.ok(rep.includes("Anyone who has the link to this page can open this report and your dashboard.") && rep.includes("cancel it there") && rep.includes("send people the PDF instead"), rep);
+  assert.ok(D.renderDashboard(doc, DASH, SID).textContent.includes("Anyone who has the link to this page can open your report and cancel your subscription."));
+  const once = D.renderDashboard(doc, { ...DASH, plan: "checkup", subscription: null, latest_changes: null }, SID).textContent;
+  assert.ok(once.includes("can open your report. So keep the link to yourself") && !once.includes("cancel your subscription"));
+});
+
 test("report: a suggestion is no problem: its own part, its own word, never among the first things", () => {
   const f = (id, severity, extra) => ({ id, severity, title: "T" + id, measured: "m", why: "w", effort: "About 5 minutes.", fix: "Do it.", ...extra });
   const rep = { categories: [{ name: "Reviews", score: null, weight: 10, note: "nothing to score" }, { name: "Speed", score: null, weight: 25, note: EVIL }],

@@ -42,9 +42,23 @@ def test_non_public_addresses_refused(ip, monkeypatch):
     assert not netguard.address_allowed(ip)
 
 
-@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"])
+@pytest.mark.parametrize("ip", ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111", "::ffff:8.8.8.8"])
 def test_public_addresses_allowed(ip):
     assert netguard.address_allowed(ip)
+
+
+@pytest.mark.parametrize("answers", [["8.8.8.8", "10.0.0.5"], ["10.0.0.5", "8.8.8.8"], ["8.8.8.8", "1.1.1.1", "169.254.169.254"], ["2606:4700:4700::1111", "::1"]])
+def test_a_name_with_one_private_answer_is_refused_whole(answers, monkeypatch):
+    """Whoever runs the name's DNS can put a private address behind a public one, and a failed first try would then dial it."""
+    monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    monkeypatch.setattr(netguard.socket, "getaddrinfo", lambda host, port, *a: [(10 if ":" in ip else 2, 1, 6, "", (ip, port)) for ip in answers])
+    monkeypatch.setattr(netguard.socket, "socket", lambda *a, **k: pytest.fail("a connection was opened"))
+    with pytest.raises(netguard.Blocked):
+        netguard.resolve_checked("mixed.example", 443)
+    with pytest.raises(netguard.Blocked):
+        netguard.guarded_create_connection(("mixed.example", 443), timeout=2)
+    monkeypatch.setattr(netguard.socket, "getaddrinfo", lambda host, port, *a: [(2, 1, 6, "", ("8.8.8.8", port)), (2, 1, 6, "", ("1.1.1.1", port))])
+    assert len(netguard.resolve_checked("fine.example", 443)) == 2
 
 
 def test_connect_to_loopback_blocked_without_test_flag(monkeypatch):
@@ -94,11 +108,66 @@ def test_normalize_url_ok(raw, want, monkeypatch):
 
 @pytest.mark.parametrize("raw", ["", "ftp://example.com", "javascript:alert(1)", "localhost",
                                  "https://user:pw@example.com", "https://example.com:8080/",
-                                 "exa mple.com", "x" * 400, "file:///etc/passwd"])
+                                 "exa mple.com", "x" * 400, "file:///etc/passwd", "http://[::ffff:1.2.3.4]/", "http://[2606:4700:4700::1111]/", "[::1]:80", "http://[x/", "http://[::ffff:1.2.3.4",
+                                 "example.com/" + "x" * 250])
 def test_normalize_url_rejects(raw, monkeypatch):
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
     with pytest.raises(ValueError):
         runner.normalize_url(raw)
+
+
+def test_an_address_is_at_most_as_long_as_the_note_on_an_order(monkeypatch):
+    """Square keeps 255 characters. The whole address counts, with the https:// that we put before it."""
+    monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    room = 255 - len("https://example.com/")
+    assert len(runner.normalize_url("example.com/" + "x" * room)) == 255
+    with pytest.raises(ValueError, match="too long"):
+        runner.normalize_url("example.com/" + "x" * (room + 1))
+    with pytest.raises(ValueError, match="too long"):
+        runner.normalize_url("https://example.com/?q=" + "x" * 5000)
+
+
+@pytest.mark.parametrize("address", ["http://[::ffff:1.2.3.4]/", "http://[::1]/", "http://[x/"])
+def test_a_number_in_brackets_is_refused_in_plain_words(address):
+    res = run_runner("light", address)
+    assert res == {"ok": False, "fatal": False, "input_error": True, "error": "Enter a full website address like example.com"}
+
+
+def test_the_memory_ceiling_is_on_and_holds():
+    """The free server has 512 MB for everything: a run that wants more gets an error, not the server's memory."""
+    code = ("import sys, resource; sys.path.insert(0, sys.argv[1]); import runner; runner.run('light', 'http://127.0.0.1:9/'); "
+            "print(resource.getrlimit(resource.RLIMIT_AS)[0], flush=True); hold = bytearray(300 * 1024 * 1024); print('given')")
+    p = subprocess.run([sys.executable, "-c", code, API], capture_output=True, text=True, timeout=60,
+                       env={"PATH": os.environ["PATH"], "SELFSERVE_TEST_ALLOW_LOOPBACK": "1"})
+    assert p.returncode != 0 and p.stdout.split() == [str(240 * 1024 * 1024)], p.stdout + p.stderr[-2000:]
+
+
+def test_the_last_door_cleans_whatever_comes_through():
+    bad = "\u202egnp.exe\u200b\x07 \ud800 ok"
+    out = runner.tidy({"a": bad, "b" + "k" * 500: [bad, {"c": bad}], "long": "x" * 9000, "markdown": "m" * 9000, "n": 7, "none": None, "many": ["y"] * 2000})
+    assert out["a"] == "gnp.exe  ok" and out["n"] == 7 and out["none"] is None
+    assert out["b" + "k" * 199] == ["gnp.exe  ok", {"c": "gnp.exe  ok"}]
+    assert len(out["long"]) == runner.MAX_TEXT and out["long"].endswith("...") and len(out["markdown"]) == 9000 and len(out["many"]) == 500
+    assert len(runner.tidy({"markdown": "m" * 900_000})["markdown"]) == runner.MAX_MARKDOWN
+    assert json.dumps(out).encode("utf-8")
+
+
+def test_pages_kept_for_the_pro_step_have_a_ceiling():
+    """Both limits, the number of pages and their size together: 24 pages of 2 MB would be 48 MB."""
+    page = lambda n: type("R", (), {"content": b"x" * n})()                         # noqa: E731
+    c = runner._Client(10, 10, keep=True)
+    for i in range(10):
+        c.keep(f"https://a.example/{i}", page(2 * 1024 * 1024))
+    assert sum(len(r.content) for r in c.cache.values()) == runner.CACHE_BYTES == 8 * 1024 * 1024 and len(c.cache) == 4
+    c.keep("https://a.example/small", page(1))
+    assert "https://a.example/small" not in c.cache                                  # full is full
+    c = runner._Client(10, 10, keep=True)
+    for i in range(60):
+        c.keep(f"https://a.example/{i}", page(10))
+    assert len(c.cache) == runner.CACHE_MAX == 24
+    c = runner._Client(10, 10)
+    c.keep("https://a.example/", page(10))
+    assert c.cache is None                                                           # only the Pro checkup keeps anything
 
 
 def test_unmeasured_category_is_not_scored_zero():

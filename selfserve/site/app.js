@@ -57,7 +57,8 @@
       C.gradeBadge(doc, data.grade),
       el(doc, "div", {}, [
         el(doc, "h3", { text: site }),
-        el(doc, "p", { className: "score", text: C.scoreText(data.score) + (C.num(data.score) === null ? "" : "/100") })
+        el(doc, "p", { className: "score", text: C.scoreText(data.score) + (C.num(data.score) === null ? "" : "/100") }),
+        C.str(data.grade_line, 500) ? el(doc, "p", { attrs: { "data-grade-line": "" }, text: C.str(data.grade_line, 500) }) : null
       ])
     ]));
 
@@ -332,7 +333,7 @@
           }
         }, function (err) {
           if (err && err.kind === "timeout") {
-            showStatus("The check took too long. The checker may still be waking up. Please try again.", true, false);
+            showStatus("The check took too long. Please try again in a minute.", true, false);
           } else {
             showStatus(C.NETWORK_MESSAGE, true, false);
           }

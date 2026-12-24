@@ -212,15 +212,18 @@ def test_a_healthy_site_gets_no_false_alarm(trades, trade):
     full, light, _pro = trades[trade]
     wrong = {i: full.words(i) for i in full.flags if i != "3.7"}        # the test server has no HTTPS: that one is true
     assert not wrong
-    assert full.raw["grade"] == "A" and "limited" not in full.raw
-    assert light.raw["requests_made"] == 3 and light.raw["grade"] == "A"
-    assert [t["title"] for t in light.raw["top"]] == ['Browsers call your website "Not secure" (no https)']
+    # and it holds the grade at a B, in the paid report. The free check, typed with http, can't say if a secure address works
+    assert (full.raw["grade"], full.raw["score"]) == ("B", 89) and "limited" not in full.raw
+    assert re.match(r"Our checks add up to (9\d|100) out of 100\. But one important problem holds your grade down: Browsers call", full.raw["grade_line"])
+    assert full.report["grade_line"] == full.raw["grade_line"] and full.raw["grade_line"] in full.md
+    assert light.raw["requests_made"] == 3 and light.raw["grade"] == "A" and light.raw["grade_line"]
+    assert [t["title"] for t in light.raw["top"]] == ["Your old address doesn't lead to a secure one (https)"]
 
 
 @pytest.mark.parametrize("trade", GOOD)
 def test_pro_pages_of_a_healthy_site_are_not_called_broken(trades, trade):
     pro = trades[trade][2]
-    assert pro.raw["grade"] == "A"
+    assert (pro.raw["grade"], pro.raw["score"]) == ("B", 89)                  # no https on the test server
     for p in pro.report["pages"]:
         assert "status" not in {i["id"] for i in p["issues"]}, p
 
@@ -271,7 +274,7 @@ def test_javascript_page_gets_no_grade_and_says_why_up_front(mode):
     assert r.raw["ok"] and r.raw["grade"] is None and r.raw["score"] is None
     assert r.raw["limited"]["code"] == "javascript" and "JavaScript" in r.raw["limited"]["reason"]
     if mode == "light":
-        assert r.raw["requests_made"] == 3 and [t["title"] for t in r.raw["top"]] == ['Browsers call your website "Not secure" (no https)']
+        assert r.raw["requests_made"] == 3 and [t["title"] for t in r.raw["top"]] == ["Your old address doesn't lead to a secure one (https)"]
         return
     assert r.report["limited"] == r.raw["limited"]
     assert set(r.flags) == {"3.7"}                                            # true, and measured

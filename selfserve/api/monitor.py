@@ -257,7 +257,7 @@ def _one_site(run_checkup, now, st, on_result, site):
         if waited > GIVE_UP_S:      # they pay every month and get nothing
             mailer.alert("a monthly check keeps failing", "", f"Website: {_host(website)}",
                          f"No result for {int(waited // 86400)} days. The subscriber still pays every month: write to them, "
-                         "or cancel and refund the subscription in your Square Dashboard.", about=oid)
+                         "or cancel and refund the subscription in your Square Dashboard.", about=oid + "|" + month, once=True)
         return "not_checked"
     if on_result and on_result(oid, res) is False:        # hand it over first: it may be refused
         return "not_checked"

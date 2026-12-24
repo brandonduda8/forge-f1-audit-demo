@@ -144,6 +144,8 @@
     if (href) row.appendChild(C.localLink(doc, href, "Open your report", "btn"));
     if (plan === "monitor") row.appendChild(el(doc, "button", { className: "btn btn-secondary", text: "Print this page", attrs: { type: "button", "data-action": "print" } }));
     head.appendChild(row);
+    if (!refunded) head.appendChild(el(doc, "p", { className: "muted small no-print", text: "Anyone who has the link to this page can open your report" +
+      (canCancel(plan, sub) ? " and cancel your subscription" : "") + ". So keep the link to yourself, and send people the PDF of your report instead." }));
     root.appendChild(head);
 
     root.appendChild(renderSubscription(doc, plan, sub, refunded));
