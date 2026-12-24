@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https:; form-action 'self'; base-uri 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Website Accessibility Check, Free | Apex Forge</title>
-<meta name="description" content="Free automated check for common website accessibility problems: missing image alt text, unlabelled form fields, skipped headings, page language and contrast.">
+<meta name="description" content="Free automatic check for common accessibility problems: pictures without alt text, form boxes without labels, skipped headings, language and pale text.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:,">
 </head>
@@ -28,7 +28,7 @@
   <section class="hero" aria-labelledby="h-hero">
     <div class="wrap">
       <h1 id="h-hero">Check your website for common accessibility problems</h1>
-      <p class="lede">A quick automated scan that flags common accessibility problems on your homepage: images without alt text, form fields without labels, skipped heading levels, a missing page language and low-contrast text. It is a starting point, not a legal audit.</p>
+      <p class="lede">Some of your customers can't see well or can't use a mouse. This automatic check looks for five common problems on your homepage. It is a starting point, not a legal audit.</p>
 
       <form id="check-form" class="check-form" novalidate>
         <div id="free-check">
@@ -37,7 +37,7 @@
             <input id="site-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="yourbusiness.com" required>
             <button id="check-btn" class="btn" type="submit">Run free check</button>
           </div>
-          <p class="muted small">Only check websites you own or are allowed to check. The free check makes three read-only requests to the site (the homepage, robots.txt and sitemap.xml) and public DNS lookups for your SPF and DMARC email records.</p>
+          <p class="muted small">Only check websites you own or are allowed to check. The free check opens three addresses on your website and looks up its public email settings. It never logs in, sends forms or changes anything.</p>
         </div>
       </form>
 
@@ -50,26 +50,26 @@
     <div class="wrap">
       <h2 id="h-checks">What it checks</h2>
       <ul class="checklist">
-        <li><strong>Image alt text</strong> — images with no alt attribute. An empty alt="" counts as decorative, which is correct for decoration; hidden images are skipped.</li>
-        <li><strong>Form field labels</strong> — fields with no label, aria-label, aria-labelledby or title, so a screen reader can't say what to type.</li>
-        <li><strong>Heading order</strong> — headings that jump more than one level (an h2 followed by an h4).</li>
-        <li><strong>Page language</strong> — a lang attribute on the page, so screen readers pronounce it correctly.</li>
-        <li><strong>Text contrast</strong> — the WCAG contrast ratio, but only where an element sets both its text and background colour inline. Colours set in stylesheets need a browser render, so then contrast is listed as not measured.</li>
+        <li><strong>Picture descriptions (alt text):</strong> pictures without one. Software that reads pages aloud needs them. Pictures marked as decoration are fine.</li>
+        <li><strong>Labels on form boxes:</strong> boxes with no label, so that software can't say what to type.</li>
+        <li><strong>Headings in order:</strong> headings that skip a level, such as level 2 followed by level 4.</li>
+        <li><strong>Language:</strong> whether the page says which language it is in, so that software says the words right.</li>
+        <li><strong>Pale text (contrast):</strong> text that is too close to the color behind it. We can only see this when the page's own code sets both colors. Most websites set them somewhere else, and then we say that we could not check it.</li>
       </ul>
-      <p>The free check shows the top accessibility problem it found. The full report lists every one, with a fix and an effort estimate, and gives accessibility its own score, separate from the grade. The Pro Checkup also checks image alt text and page language on up to 4 more of your pages.</p>
+      <p>The free check shows the most important problem it found. The full report lists all of them with the steps to fix them. Accessibility has its own score and doesn't change your grade. The Pro Checkup also looks at picture descriptions and language on up to 4 more pages.</p>
     </div>
   </section>
 
   <section aria-labelledby="h-not">
     <div class="wrap">
       <h2 id="h-not">What it is not</h2>
-      <p><strong>This is not a legal accessibility audit, and it can't tell you whether your site complies with the ADA, WCAG or any other law or standard.</strong> Automated checks catch only some accessibility problems.</p>
+      <p><strong>This is not a legal accessibility audit, and it can't tell you whether your site complies with the ADA, WCAG or any other law or standard.</strong> An automatic check finds only some of the problems.</p>
       <ul class="checklist">
-        <li>It doesn't test with a screen reader or a keyboard.</li>
-        <li>It doesn't read colours from stylesheets, check focus order, captions, or how the page behaves when zoomed.</li>
-        <li>It checks the homepage (plus up to 4 pages with Pro), not every page.</li>
+        <li>It doesn't try your website with a screen reader or a keyboard.</li>
+        <li>It doesn't read colors from separate design files, and it doesn't check captions or what happens when people zoom in.</li>
+        <li>It looks at your homepage, and at up to 4 more pages with Pro. It doesn't look at every page.</li>
       </ul>
-      <p class="muted">For a full review, a person needs to test the site with assistive technology.</p>
+      <p class="muted">For a full review, a person needs to test your website with the tools that disabled people use.</p>
     </div>
   </section>
 
@@ -77,27 +77,27 @@
     <div class="wrap">
       <h2 id="h-faq">Questions</h2>
       <dl class="faq">
-        <dt>Will this make my site ADA compliant?</dt>
-        <dd>No. It flags common problems that are easy to fix, which helps, but it isn't a compliance audit and can't certify anything.</dd>
-        <dt>Why does it say contrast was not measured?</dt>
-        <dd>Most sites set colours in stylesheets. Working out the real colours needs a full browser, which the checker doesn't run, so it says not measured instead of guessing.</dd>
-        <dt>Is an empty alt attribute a problem?</dt>
-        <dd>No. alt="" tells screen readers an image is decoration, which is correct for decorative images. Only images with no alt attribute at all are flagged.</dd>
-        <dt>Does it change my site?</dt>
-        <dd>No. It reads your public homepage like a visitor's browser would and never changes anything.</dd>
+        <dt>Will this make my website ADA compliant?</dt>
+        <dd>No. It finds common problems that you can fix, and that helps. But it isn't a legal audit and can't certify anything.</dd>
+        <dt>Why couldn't you check my colors?</dt>
+        <dd>Most websites set their colors in separate design files. To see the real colors you need a full browser, and our checker doesn't use one. So we say that we could not check it.</dd>
+        <dt>Is an empty description a problem?</dt>
+        <dd>No. An empty one tells screen readers that the picture is only decoration. We only flag pictures with no description setting at all.</dd>
+        <dt>Does it change my website?</dt>
+        <dd>No. We only read your homepage.</dd>
       </dl>
     </div>
   </section>
 
   <section aria-labelledby="h-next">
     <div class="wrap">
-      <h2 id="h-next">Try it on your site</h2>
-      <p>Run the free check at the top of this page. If you want every finding with its fix, compare the plans.</p>
+      <h2 id="h-next">Try it on your website</h2>
+      <p>Run the free check at the top of this page. If you want everything we find, with the steps to fix it, compare the plans.</p>
       <div class="btn-row">
         <a class="btn" href="#free-check">Run the free check</a>
         <a class="btn btn-secondary" href="index.html#price">Compare plans</a>
       </div>
-      <p class="muted small" data-if-plan="monitor" hidden>Want it re-checked every month? <a href="website-monitoring.html">Monthly Monitoring</a> is <span data-plan-terms="monitor">$29 a month</span>, and the full report comes with the first month. It renews monthly until you cancel online from your dashboard, and cancelling takes effect at the end of the month you've paid for.</p>
+      <p class="muted small" data-if-plan="monitor" hidden>Want it checked again every month? <a href="website-monitoring.html">Monthly Monitoring</a> is <span data-plan-terms="monitor">$29 a month</span>, and the full report comes with the first month. It renews monthly until you cancel online from your dashboard. When you cancel, it stays on until the end of the month you have paid for.</p>
     </div>
   </section>
 </main>

@@ -1,4 +1,4 @@
-# Apex Forge Website Checkup — static site
+# Apex Forge Website Checkup: static site
 
 Plain HTML, CSS and vanilla JavaScript. No framework, no build tools, no external
 scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
@@ -7,7 +7,7 @@ scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
 ## Flow
 
 1. `index.html` — a visitor types their website and gets a free mini-check
-   (grade, score, top 3 issues) from `POST {APEX_API_BASE}/api/check`.
+   (grade, score, up to 3 things to fix) from `POST {APEX_API_BASE}/api/check`.
 2. Buy (on the free-check result, or a plan card) sends the website and plan to
    `POST {APEX_API_BASE}/api/checkout` as `{"url", "plan"}`. Plans and prices come from
    `GET {APEX_API_BASE}/api/plans` at runtime: until it answers only the one-time Website Checkup
@@ -23,7 +23,7 @@ scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
 3. Square redirects to `report.html` (in production with `?orderId=...`). The page takes
    `order_id`, then `orderId`, then the saved order id; calls
    `GET {APEX_API_BASE}/api/report?order_id=...`; and shows the full report, a Download PDF
-   link and a Print button. If the site can't be reached the page offers an automatic refund
+   link and a Print button. If the site can't be checked the page offers an automatic refund
    via `POST {APEX_API_BASE}/api/refund`.
 4. `find.html` asks for a lost link with the email paid with plus the website. The links only ever go to
    that inbox: the API answers `{"ok": true, "emailed": true}` whether or not it found anything, and the
@@ -102,6 +102,23 @@ The API must allow CORS from the static site's origin for `/health`, `/api/check
 `/api/checkout`, `/api/report`, `/api/find`, `/api/refund`, `/api/dashboard`, `/api/cancel` and
 `/api/admin/*` (the admin routes also need the `Authorization` request header allowed), and send the PDF with `Content-Disposition` so the
 Download PDF link saves a file.
+
+## Words and claims
+
+The pages are for busy shop owners. `tests/test_site.py` checks every page an owner sees:
+
+- No technical name outside brackets (each search page may use the words it is found by), no sentence over
+  30 words, no dash as punctuation, and the sales pages read at eighth-grade level or lower.
+- Every number (25 links, 40 files, 90 addresses, 20 to 65 characters...) is compared with the constant in
+  `runner.py`, `f1_measure.py`, `f1_pages.py`, `f1_trust.py` or `audit_pipeline.py`, and every fallback price
+  with `square_api.PLANS`. Change the code and the test tells you which page to change.
+- The sample finding on the home page is the real text of that finding.
+- The buyer promises in the terms and the privacy page must all stay.
+
+The report's own words live in `audit-demo/audit_pipeline.py`. `report.js` repeats the grade sentences, the
+severity words, the mark before "Send this to your web person" and the rule for the first three things;
+`tests/test_plain_words.py` checks that they match. A free check without a grade (`limited`) shows the reason
+first, then the little that was checked, and no way to buy.
 
 ## Security notes
 
