@@ -40,10 +40,11 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
 5. Monthly Monitoring only partly works in Square's sandbox (Square's own staff say so). If it won't complete,
    test it in step 6 with real money and refund yourself. Don't sell it until that real test has passed.
 
-## 5. Buyer emails (needed before any real sale) and the monthly re-check
-With real Square money, checkout stays off until buyer emails really work **and** the webhook from step 3 is set up:
-that is what brings the report to a buyer who closes the tab. The server signs in to your mail provider to check, and
-if mail breaks later, buying switches itself off until it's back. A report link is as private as the report, so a lost
+## 5. Buyer emails, saved reports (both needed before any real sale) and the monthly re-check
+With real Square money, checkout stays off until buyer emails really work, finished reports can be saved **and** the
+webhook from step 3 is set up: that is what brings the report to a buyer who closes the tab. The server signs in to your mail provider to check, and
+if mail breaks later, buying switches itself off until it's back. When the provider refuses an email, the server sends
+a short test email to `ALERT_EMAIL` to find out whether it was that one email or all of them. A report link is as private as the report, so a lost
 one is only ever sent to the inbox that paid. In the sandbox you can buy without emails, except Monthly Monitoring.
 - **Emails** (report ready, "we couldn't check your site", monthly check, and "find my report" links). Render's free
   servers can't use the usual mail ports (25, 465, 587), so Gmail doesn't work from there. Pick a provider that also
@@ -51,19 +52,30 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   1. Sign up at brevo.com and verify the address you want to send from.
   2. In its SMTP settings, make an **SMTP key** (not an API key).
   3. In Render, on the API: `MAIL_BACKEND=smtp`, `SMTP_HOST=smtp-relay.brevo.com`, `SMTP_PORT=2525`, `SMTP_USER` (the
-     login shown there), `SMTP_PASSWORD` (the key), `MAIL_FROM` (the address you verified), and `MAIL_REPLY_TO` (an
-     inbox you read: buyers are told they can reply).
+     login shown there), `SMTP_PASSWORD` (the key), `MAIL_FROM` (the address you verified), `MAIL_REPLY_TO` (an
+     inbox you read: buyers are told they can reply), and `ALERT_EMAIL` (your own inbox, for trouble).
   4. Look at the API's log in Render. If it says "mail is not working", the word in brackets says why
      (`SMTPAuthenticationError` is a wrong login or key, `TimeoutError` a blocked port).
   Only buyers get these emails, and each one is about their own purchase.
+- **Saved reports**: Render wipes the free server's disk, so finished reports are saved elsewhere. Any S3-compatible
+  storage works. Backblaze B2 gave the first 10 GB free when this was written, and a report is far smaller than 1 MB:
+  1. Sign up at backblaze.com, choose B2, and make a **private** bucket for the reports only.
+  2. Make an **application key** that can only read and write that bucket.
+  3. In Render, on the API: `REPORT_STORE=s3`, `S3_ENDPOINT` (https:// plus the endpoint shown on the bucket),
+     `S3_REGION` (the part after `s3.`), `S3_BUCKET`, `S3_KEY_ID` and `S3_SECRET`.
+  4. Open `/health?deep=1` on the API: `storage` should say `true`. The server writes, reads and deletes a test file.
 - **If a buyer writes in about a lost link**, look the sale up in your Square Dashboard and send the link only to the
   email address on that payment, never to the address that wrote in if it's a different one.
 - **Monthly re-check**: in GitHub → repo **Settings → Secrets and variables → Actions**, add `APEX_API_BASE` and
   `APEX_ADMIN_TOKEN` (the same owner password). The daily `apex-monitor` workflow then wakes the server and
   re-checks each monitored site once its last check is 25+ days old. Without the secrets it does nothing.
   You can also press **Run monitoring now** on the owner page.
+- **Watching**: the same `APEX_API_BASE` secret switches on `apex-watch`. Every 30 minutes it asks the server whether
+  payments, emails, the checker and the PDF work and whether anyone who paid is still waiting. If not, GitHub emails you.
+  Add `APEX_SITE_ORIGIN` (the website's address) as a secret too, so it also looks at the site itself. What to do when it
+  mails you is in `RUNBOOK.md`.
 - GitHub pauses scheduled workflows on a public repo after 60 days with no commits. If that happens, open
-  **Actions → apex-monitor → Enable workflow**, or press **Run monitoring now** on the owner page.
+  **Actions**, pick `apex-monitor` and `apex-watch`, and press **Enable workflow**, or press **Run monitoring now** on the owner page.
 
 ## 6. Go live — this is the publish moment
 1. Developer Console → **Production**: copy the production token and location id into Render, set
@@ -81,7 +93,8 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
 (renews monthly, cancel online any time, ends at the end of the paid month). Change anything that isn't true for you.
 
 ## Good to know
-- Render's free disk is wiped when the service redeploys, so a buyer's scan history on the dashboard can reset.
+- Render's free disk is wiped when the service redeploys, so a buyer's scan history on the dashboard can reset. The
+  reports themselves are saved in your storage: a report never changes and opens even when the buyer's site is down.
   Money, orders, subscriptions and each site's monthly marker are kept on Square, so sales, refunds,
   cancellations and "one email a month" are never lost.
 - Refunding a monitoring order stops its renewal first. If Square won't stop it, the refund waits.

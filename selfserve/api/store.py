@@ -47,7 +47,7 @@ def data_dir():
     return os.environ.get("APEX_DATA_DIR") or os.path.join(tempfile.gettempdir(), "apex-data")
 
 
-def _private_dir(d):
+def private_dir(d):
     os.makedirs(d, mode=0o700, exist_ok=True)
     st = os.stat(d)
     if hasattr(os, "getuid") and st.st_uid != os.getuid():
@@ -71,10 +71,10 @@ class Store:
     def __init__(self, path=None):
         if path is None:
             d = data_dir()
-            _private_dir(d)
+            private_dir(d)
             path = os.path.join(d, "apex.sqlite3")
         else:
-            _private_dir(os.path.dirname(os.path.abspath(path)))
+            private_dir(os.path.dirname(os.path.abspath(path)))
         _private_file(path)
         self.path = path
         self._lock = threading.Lock()

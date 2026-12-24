@@ -187,6 +187,9 @@ class FakeSquare:
                 tail = urllib.parse.unquote(path.rsplit("/", 1)[-1])
                 if path == "/v2/locations":
                     return self._send(200, {"locations": fake.locations})
+                if path.startswith("/v2/locations/"):
+                    hit = [x for x in fake.locations if x["id"] == tail]
+                    return self._send(200, {"location": hit[0]}) if hit else self._missing()
                 if path.startswith("/v2/orders/"):
                     o = fake.orders.get(tail)
                     return self._send(200, {"order": o}) if o else self._missing()

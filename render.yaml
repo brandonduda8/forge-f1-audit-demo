@@ -45,7 +45,21 @@ services:
         value: "2900"
       - key: SQUARE_MONITOR_PLAN_VARIATION_ID   # printed by create-monitor-plan; monitoring stays hidden until set
         sync: false
+      - key: SELLING                # "off" stops new sales at once (people who already paid keep everything)
+        value: "on"
       - key: ADMIN_TOKEN            # your owner page password, 24+ random characters; admin is off without it
+        sync: false
+      - key: REPORT_STORE           # s3: finished reports are saved outside this server, whose disk is wiped; nothing real is sold without it
+        value: s3
+      - key: S3_ENDPOINT            # e.g. https://s3.us-east-005.backblazeb2.com (Backblaze B2's first 10 GB are free)
+        sync: false
+      - key: S3_REGION              # the part after s3., e.g. us-east-005
+        sync: false
+      - key: S3_BUCKET              # a private bucket, used for nothing else
+        sync: false
+      - key: S3_KEY_ID
+        sync: false
+      - key: S3_SECRET
         sync: false
       - key: MAIL_BACKEND           # off, or smtp once the values below are set; with production Square nothing is sold until these emails work
         value: "off"
@@ -59,7 +73,9 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
-      - key: MAIL_REPLY_TO
+      - key: MAIL_REPLY_TO          # an inbox you read: buyers are told they can reply
+        sync: false
+      - key: ALERT_EMAIL            # your own inbox: you hear here when something breaks; nothing real is sold without it
         sync: false
 
   - type: web
