@@ -14,8 +14,8 @@ closes that hole at the one place every connection passes through:
   address is refused too.
 * GuardedRequests is a drop-in for the `requests` module functions that
   f1_measure.py uses (get, head). It ignores proxy environment variables,
-  caps redirects, caps the body size, caps the number of requests and enforces
-  an overall deadline. When a cap is hit it raises, and it records why, so the
+  caps redirects and counts each one as a request, caps the body size, caps the
+  number of requests and enforces an overall deadline. When a cap is hit it raises, and it records why, so the
   caller can mark the affected checks "not measured" instead of reporting a
   false failure.
 
@@ -59,6 +59,8 @@ def address_allowed(ip_str):
     ip = ipaddress.ip_address(ip_str.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local:
+        return False                       # fec0::/10: private once, retired since, and "global" to Python
     if _test_loopback_allowed() and ip.is_loopback:
         return True
     return ip.is_global and not ip.is_multicast and not ip.is_reserved
@@ -132,22 +134,39 @@ def uninstall():
     _installed = False
 
 
+class _OneHop(requests.Session):
+    """A session that never follows a redirect by itself, nor reads the body of one, however large."""
+
+    def resolve_redirects(self, *_a, **_kw):
+        return iter(())
+
+
+def new_session():
+    s = _OneHop()
+    s.trust_env = False                         # never use proxy env vars
+    s.headers["Accept-Encoding"] = "gzip, deflate"      # only what can be unpacked everywhere
+    return s
+
+
 class GuardedRequests:
     """Stands in for the `requests` module inside f1_measure (get/head only)."""
 
     exceptions = requests.exceptions  # in case callers reference it
 
     def __init__(self, max_requests, deadline_s, max_body=MAX_BODY_BYTES):
-        self.session = requests.Session()
-        self.session.trust_env = False          # never use proxy env vars
-        self.session.max_redirects = MAX_REDIRECTS
+        self.session = new_session()
         self.max_requests = max_requests
         self.deadline = time.monotonic() + deadline_s
         self.max_body = max_body
         self.count = 0
         self.events = []                        # what stopped a request, and why
 
-    def _admit(self, timeout):
+    free_hops = 0                               # redirects that don't count against max_requests (they are always counted)
+
+    def _admit(self, timeout, hop=False):
+        if hop and self.free_hops > 0:
+            self.free_hops -= 1
+            self.max_requests += 1
         if self.count >= self.max_requests:
             self.events.append("budget:requests")
             raise BudgetExceeded("BUDGET request limit reached")
@@ -158,11 +177,10 @@ class GuardedRequests:
         self.count += 1
         return max(0.5, min(float(timeout or 15), left))
 
-    def _call(self, method, url, headers=None, timeout=15, allow_redirects=True, **_kw):
-        t = self._admit(timeout)
+    def _send(self, method, url, headers, timeout, hop=False):
+        t = self._admit(timeout, hop)
         try:
-            r = self.session.request(method, url, headers=headers, timeout=t,
-                                     allow_redirects=allow_redirects, stream=True)
+            return self.session.request(method, url, headers=headers, timeout=t, allow_redirects=False, stream=True)
         except Blocked:
             self.events.append("blocked")
             raise
@@ -171,6 +189,23 @@ class GuardedRequests:
                 self.events.append("blocked")
                 raise Blocked(str(e)) from None
             raise
+
+    def _call(self, method, url, headers=None, timeout=15, allow_redirects=True, **_kw):
+        r, history = self._send(method, url, headers, timeout), []
+        while allow_redirects:                  # one hop at a time, so that each is counted and checked
+            to = self.session.get_redirect_target(r)
+            if not to:
+                break
+            r.close()
+            history.append(r)
+            if len(history) > MAX_REDIRECTS:
+                raise requests.exceptions.TooManyRedirects(f"more than {MAX_REDIRECTS} redirects")
+            here = r.url or url
+            nxt = requests.compat.urljoin(here, requests.utils.requote_uri(to))
+            if not nxt.lower().startswith(("http://", "https://")):
+                raise requests.exceptions.InvalidSchema(f"redirect to {nxt[:80]}")
+            r = self._send(method, nxt, headers, timeout, hop=True)
+        r.history = history
         if method == "HEAD":
             r.close()
             r._content = b""
@@ -178,7 +213,7 @@ class GuardedRequests:
             return r
         buf = bytearray()
         try:
-            for chunk in r.iter_content(65536):
+            for chunk in r.iter_content(8192):  # small bites: a packed one can unpack to a thousand times its size
                 buf += chunk
                 if len(buf) > self.max_body:
                     self.events.append("too_large")

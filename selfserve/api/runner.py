@@ -4,12 +4,15 @@
 Usage: python3 -I runner.py <light|full|pro> <url>
 Prints one JSON object on stdout and exits 0, or exits 2 on bad usage.
 
-* light: the free mini-check. f1_measure --light: exactly three requests
-  (homepage, /robots.txt, /sitemap.xml), plus two DNS TXT lookups (SPF, DMARC)
-  that never touch the site. Returns only the grade, the score, the titles of
-  the top 3 problems, and the top problem in each separate section
-  (accessibility; security and email trust).
-* full: the paid report. Homepage, robots, sitemap, up to 40 of its
+* light: the free mini-check. f1_measure --light opens three addresses
+  (homepage, /robots.txt, /sitemap.xml) with one request each. When the
+  homepage's address forwards, every hop is one request more, five at most, and
+  "requests_made" counts them all; the other two are not followed. Plus two DNS
+  TXT lookups (SPF, DMARC) that never touch the site. Returns only the grade, the
+  score, the titles of the 3 things to do first (the report's own rule), and the
+  first one in each separate section (accessibility; security and email trust).
+  It never says that something is missing which the full report could still find.
+* full: the paid report. Homepage, robots, sitemap, up to 60 of its
   files (their sizes only), up to 5 internal pages, the first contact page, up
   to 25 links to the site's own pages and 8 to other websites (each opened with
   one small GET), one HEAD each to /.env and /.git/HEAD (never downloaded),
@@ -30,6 +33,10 @@ from this repo unchanged in spirit: nothing is re-implemented here. This file
 only (1) installs netguard so the run cannot reach private addresses, (2) caps
 the run, and (3) turns anything a cap or the guard cut short into
 "not measured" so no failure is invented by our own limits.
+
+A finding with "suggestion": true is not a fault: we looked for words and didn't
+spot them. It costs nothing in the grade, comes last in report["findings"], and is
+in neither "failing" nor the free check's "top".
 
 When a page can't be judged from its code (for example it is drawn by JavaScript),
 "grade" and "score" are null and "limited" = {"code", "reason"} says why, both at the
@@ -56,17 +63,18 @@ import netguard  # noqa: E402
 
 LIMITS = {
     "light": {"max_requests": 3, "deadline_s": 40, "max_resources": 0},
-    "full": {"max_requests": 90, "deadline_s": 75, "max_resources": 40},
-    "pro": {"max_requests": 150, "deadline_s": 120, "max_resources": 40},
+    "full": {"max_requests": 90, "deadline_s": 75, "max_resources": 60},
+    "pro": {"max_requests": 150, "deadline_s": 120, "max_resources": 60},
 }
 PRO_PAGES = 4
-CACHE_MAX = 24          # GET responses kept from the homepage phase for reuse (each <= 2 MB)
+LIGHT_HOPS = 5          # redirects of the homepage the free check follows on top of its three addresses
+CACHE_MAX = 24          # GET responses kept from the homepage phase for reuse (each <= 2 MB)...
+CACHE_BYTES = 8 * 1024 * 1024                   # ...and their size together
 # checks whose value can be partial if a cap or the guard cut the run short
 CAP_SENSITIVE = ("1.5", "1.6", "4.3", "4.4", "6.6")
 # memory ceiling for one run (Render's free instance has 512 MB for everything)
-MEM_LIMIT_BYTES = int(os.environ.get("CHECKUP_MEM_MB", "300")) * 1024 * 1024
+MEM_LIMIT_BYTES = int(os.environ.get("CHECKUP_MEM_MB", "240")) * 1024 * 1024
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
-SEV_RANK = {"CRITICAL": 0, "MAJOR": 1, "MINOR": 2}
 
 
 def normalize_url(raw):
@@ -78,18 +86,18 @@ def normalize_url(raw):
         s = "https://" + s     # "example.com" or "example.com:443/x" (host:port, no scheme)
     p = urlparse(s)
     if p.scheme not in ("http", "https"):
-        raise ValueError("Only http and https websites can be checked")
+        raise ValueError("Enter a website address that starts with http:// or https://, or just the name, like example.com")
     if p.username or p.password:
-        raise ValueError("Website addresses with a username or password are not accepted")
+        raise ValueError("Take the name and password out of the website address and try again")
     host = (p.hostname or "").rstrip(".").lower()
     if not host or "." not in host:
         raise ValueError("Enter a full website address like example.com")
     try:
         port = p.port
     except ValueError:
-        raise ValueError("That website address has an invalid port") from None
+        raise ValueError("The part after the colon in that address is not a number. Try it without that part") from None
     if port not in (None, 80, 443) and os.environ.get("SELFSERVE_TEST_ALLOW_LOOPBACK") != "1":
-        raise ValueError("Only websites on the standard ports can be checked")
+        raise ValueError("We can't check an address with a number after a colon. Try it without that part")
     netloc = host if port is None else f"{host}:{port}"
     path = p.path or "/"
     return f"{p.scheme}://{netloc}{path}" + (f"?{p.query}" if p.query else "")
@@ -150,37 +158,60 @@ def sanitize_evidence(ev, events, mode):
         if v.get("robots") is None or v.get("sitemap_xml") is None:
             _mark_not_measured(ev, "3.8", "robots.txt or sitemap.xml could not be fetched in this run")
     if blocked and ev.get("fatal"):
-        ev["fatal"] = "that address does not point to a public website"
+        ev["fatal"] = "that address does not lead to a public website"
     elif "too_large" in events and ev.get("fatal"):
-        ev["fatal"] = "the homepage is too large to check (over %d MB)" % (netguard.MAX_BODY_BYTES // (1024 * 1024))
+        ev["fatal"] = "your homepage is too big for our checker (its code is over %d MB)" % (netguard.MAX_BODY_BYTES // (1024 * 1024))
     elif "budget:time" in events and ev.get("fatal"):
-        ev["fatal"] = "the homepage took too long to load"
+        ev["fatal"] = "your homepage took too long to load"
+    elif ev.get("fatal") == "homepage unreachable":
+        ev["fatal"] = ev.get("fatal_reason") or "your homepage did not open when we tried it"
     return ev
+
+
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ud800-\udfff\ufff0-\uffff]")
+MAX_TEXT, MAX_MARKDOWN = 2000, 200_000
+
+
+def tidy(x, limit=MAX_TEXT):
+    """The last door: no text in the result is long, turns the reading direction around, or can't be written down.
+    Whatever a website put in was made safe where it was quoted; this catches what nobody thought of."""
+    if isinstance(x, str):
+        x = CONTROL.sub("", x[:limit * 2])
+        return x if len(x) <= limit else x[:limit - 3] + "..."
+    if isinstance(x, dict):
+        return {str(k)[:200]: tidy(v, MAX_MARKDOWN if k == "markdown" else limit) for k, v in x.items()}
+    if isinstance(x, (list, tuple)):
+        return [tidy(v, limit) for v in x[:500]]
+    return x
 
 
 def structured(ev, sc, pipe):
     """The paid report as data for the report page (all text, no HTML)."""
     checks = sc["check_scores"]
-    fails = [(cid, d) for cid, d in checks.items() if d["score"] is not None and d["score"] < 1]
-    fails.sort(key=lambda x: (SEV_RANK[pipe.advice(x[0], x[1])[0]], x[1]["score"], x[0]))
+    fails, suggestions = pipe.split_results(checks)
 
     def finding(cid, d):
         sev, title, effort, fix, impact = pipe.advice(cid, d)
-        return {"id": cid, "severity": sev, "title": title, "measured": d["why"],
-                "method": ev["checks"].get(cid, {}).get("method", ""),
-                "why": impact, "fix": fix, "effort": effort}
+        f = {"id": cid, "severity": sev, "title": title, "measured": d["why"],
+             "method": ev["checks"].get(cid, {}).get("method", ""),
+             "why": impact, "fix": fix, "effort": effort}
+        return dict(f, suggestion=True) if d.get("suggest") else f
     # the graded checks; accessibility and security have their own sections
-    findings = [finding(cid, d) for cid, d in fails if cid not in pipe.SECTION_IDS]
+    findings = [finding(cid, d) for cid, d in fails + suggestions if cid not in pipe.SECTION_IDS]
     sections = [{"name": name, "score": (sc.get("sections") or {}).get(name, {}).get("score"),
                  "findings": [finding(cid, d) for cid, d in fails if cid in ids]}
                 for name, ids in pipe.SECTIONS if any(cid in checks for cid in ids)]
     passed = [{"id": cid, "title": pipe.LABELS.get(cid, cid), "measured": d["why"]}
               for cid, d in sorted(checks.items()) if d["score"] == 1]
     not_measured = [{"id": cid, "label": pipe.LABELS.get(cid, cid), "reason": d["why"]}
-                    for cid, d in sorted(checks.items()) if d["score"] is None]
+                    for cid, d in sorted(checks.items()) if d["score"] is None and not d.get("suggest")]
     not_measured += [{"id": cid, "label": label, "reason": why} for cid, label, why in pipe.NOT_MEASURED]
-    cats = [{"name": n, "score": sc["categories"][n]["score"], "weight": w}
-            for n, w, _ids in pipe.CATEGORIES]
+    cats = []
+    for cat in pipe.CATEGORIES:
+        score = sc["categories"][cat[0]]["score"]
+        cats.append({"name": cat[0], "score": score, "weight": cat[1]})
+        if score is None and pipe.no_score_note(cat, checks) != "not checked":
+            cats[-1]["note"] = pipe.no_score_note(cat, checks)       # we looked, and there was only a suggestion
     return {"categories": cats, "findings": findings, "sections": sections, "passed": passed,
             "not_measured": not_measured}
 
@@ -196,9 +227,9 @@ def _certificate_problem(s):
     return "unverified" if "certificate" in s else "broken"
 
 
-CERT_WORDS = {"expired": "its security certificate has expired, so browsers warn visitors away",
-              "wrong name": "its security certificate is for another address, so browsers warn visitors away",
-              "unverified": "its security certificate could not be verified"}
+CERT_WORDS = {"expired": "its security certificate has expired, so browsers show visitors a warning instead of the website",
+              "wrong name": "its security certificate is made for another address, so browsers show visitors a warning instead of the website",
+              "unverified": "we could not confirm its security certificate"}
 
 
 class _Client(netguard.GuardedRequests):
@@ -214,6 +245,7 @@ class _Client(netguard.GuardedRequests):
         self._local, self._lock = threading.local(), threading.Lock()
         super().__init__(*a, **kw)
         self.cache = {} if keep else None
+        self._cached = 0
         self.silent = {}                            # address -> why, for pages that did not answer
 
     @property
@@ -221,9 +253,7 @@ class _Client(netguard.GuardedRequests):
         """One session per thread: requests' sessions are not made to be shared."""
         s = getattr(self._local, "session", None)
         if s is None:
-            s = self._local.session = netguard.requests.Session()
-            s.trust_env = False                     # never use proxy env vars
-            s.max_redirects = netguard.MAX_REDIRECTS
+            s = self._local.session = netguard.new_session()
         return s
 
     @session.setter
@@ -232,9 +262,17 @@ class _Client(netguard.GuardedRequests):
 
     https_failed = None                              # why the https:// homepage could not be opened at all
 
-    def _admit(self, timeout):
+    def _admit(self, timeout, hop=False):
         with self._lock:
-            return super()._admit(timeout)
+            return super()._admit(timeout, hop)
+
+    def keep(self, url, r):
+        """Keep a page for the Pro step, as long as there is room for it."""
+        size = len(r.content or b"")
+        with self._lock:
+            if self.cache is not None and url not in self.cache and len(self.cache) < self.cache_max and self._cached + size <= CACHE_BYTES:
+                self.cache[url] = r
+                self._cached += size
 
     def get(self, url, **kw):
         try:
@@ -246,8 +284,8 @@ class _Client(netguard.GuardedRequests):
             if self.count == 1 and "refused" in str(e).lower():
                 self.https_failed = "refused"
             raise
-        if self.cache is not None and kw.get("allow_redirects", True) and len(self.cache) < self.cache_max:
-            self.cache.setdefault(url, r)
+        if kw.get("allow_redirects", True):
+            self.keep(url, r)
         return r
 
     def open(self, url, headers=None, timeout=15, allow_redirects=False, **_kw):
@@ -335,6 +373,7 @@ def run(mode, raw_url):
     t0 = time.monotonic()
     _small_threads()
     client = _Client(home_lim["max_requests"], home_lim["deadline_s"], keep=(mode == "pro"))
+    client.free_hops = LIGHT_HOPS if mode == "light" else 0
     f1_measure.requests = client            # every get/head goes through the guard
     f1_measure.MAX_RESOURCES = lim["max_resources"] or f1_measure.MAX_RESOURCES
     host = urlparse(url).hostname
@@ -366,9 +405,9 @@ def run(mode, raw_url):
                         elif client.https_failed in CERT_WORDS:
                             ev["fatal"] = CERT_WORDS[client.https_failed]
                 except MemoryError:
-                    ev = {"fatal": "the homepage is too large to check", "checks": {}}
+                    ev = {"fatal": "your homepage is too big for our checker", "checks": {}}
                 except netguard.BudgetExceeded:
-                    ev = {"fatal": "the homepage took too long to load", "checks": {}}
+                    ev = {"fatal": "your homepage took too long to load", "checks": {}}
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
     ev = sanitize_evidence(ev, list(client.events), mode)
@@ -394,8 +433,7 @@ def run(mode, raw_url):
     base = {"site": host, "url": url, "mode": mode, "measured_at": ev.get("measured_at"),
             "requests_made": client.count}
     if ev.get("fatal"):
-        return dict(base, ok=False, fatal=True,
-                    error=f"We couldn't check {host}: {ev['fatal']}.")
+        return tidy(dict(base, ok=False, fatal=True, error=f"We couldn't check {host}. The reason: {ev['fatal']}."))
     final_host = urlparse(ev.get("final_url") or url).hostname
     if final_host and final_host != host:
         base["final_url"] = ev["final_url"]          # say which site was really checked
@@ -407,15 +445,19 @@ def run(mode, raw_url):
     if sc.get("limited"):
         out["limited"] = rep["limited"] = dict(sc["limited"])
     if mode == "light":
-        out["top"] = [{"severity": f["severity"], "title": f["title"]} for f in rep["findings"][:3]]
-        out["failing"] = len(rep["findings"])
+        def first(items, n):
+            """What the report would put first, by its own rule. Suggestions are no problems."""
+            real = [(f["severity"], f["effort"], f) for f in items if not f.get("suggestion")]
+            return [{"severity": f["severity"], "title": f["title"]} for f in pipe.first_things(real, n)]
+        real = [f for f in rep["findings"] if not f.get("suggestion")]
+        out["top"] = first(real, 3)
+        out["failing"] = len(real)
         out["passed"] = len(rep["passed"])
-        out["not_measured"] = len(rep["not_measured"])
-        # the top finding from each separate section (accessibility, security and email trust)
+        out["not_measured"] = len(rep["not_measured"]) + len(rep["findings"]) - len(real)
+        # the first finding from each separate section (accessibility, security and email trust)
         out["sections"] = [{"name": s["name"], "score": s["score"], "failing": len(s["findings"]),
-                            "top": ({"severity": s["findings"][0]["severity"], "title": s["findings"][0]["title"]}
-                                    if s["findings"] else None)} for s in rep["sections"]]
-        return out
+                            "top": (first(s["findings"], 1) or [None])[0]} for s in rep["sections"]]
+        return tidy(out)
     from zoneinfo import ZoneInfo
     date_str = datetime.now(ZoneInfo("America/Chicago")).strftime("%Y-%m-%d")
     if pages is not None:
@@ -423,10 +465,10 @@ def run(mode, raw_url):
         out["report"] = rep
         out["markdown"] = pipe.build_report(host, url, ev, sc, date_str, host, variant="selfserve",
                                             pages=pages["pages"], pages_note=pages.get("note"))
-        return out
+        return tidy(out)
     out["report"] = rep
     out["markdown"] = pipe.build_report(host, url, ev, sc, date_str, host, variant="selfserve")
-    return out
+    return tidy(out)
 
 
 def main(argv):
