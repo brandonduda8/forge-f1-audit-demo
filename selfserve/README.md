@@ -68,6 +68,11 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - Rate limits: free check 5 per visitor and 3 per website per hour, 60 total per hour; checkouts 10 per visitor
   and 200 total per hour.
 
+- The front door (`gate.py`): at most 150 connections; when they're all taken the oldest one still sending its request
+  makes room. A request must arrive within 10 seconds and 100 KB, an answer must be taken within a minute.
+- Made-up order ids: after 60 in a minute, only orders this server has met are looked up. Known limit: a visitor can still
+  fake their address in `X-Forwarded-For` until the proxy setting is measured on Render, so per-visitor limits are soft.
+
 ## Run the tests
 ```
 pip install -r requirements.txt pytest
