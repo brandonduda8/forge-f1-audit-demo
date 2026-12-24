@@ -62,7 +62,7 @@ def issues_of(result):
     for group in groups:
         for f in group:
             key = str(f.get("id") or f.get("title") or "")
-            if not key or key in seen:
+            if not key or key in seen or f.get("suggestion"):    # "we didn't spot…" is a tip, not a problem
                 continue
             seen.add(key)
             out.append({"id": str(f.get("id") or ""), "title": str(f.get("title") or f.get("id") or ""),
@@ -71,7 +71,7 @@ def issues_of(result):
         path = str(page.get("path") or page.get("url") or "")
         for f in page.get("issues") or []:
             key = "page:" + path + ":" + str(f.get("id") or f.get("title") or "")
-            if key in seen:
+            if key in seen or f.get("suggestion"):
                 continue
             seen.add(key)
             out.append({"id": key, "title": f"{path}: {f.get('title') or f.get('id') or ''}",

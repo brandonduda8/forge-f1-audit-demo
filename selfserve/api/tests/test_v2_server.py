@@ -377,6 +377,8 @@ def test_issues_of_collects_findings_sections_and_pages():
     assert [i["id"] for i in got] == ["1.1", "2.3", "4.1", "page:/about:p.h1"]
     assert got[-1]["title"] == "/about: No H1"
     assert monitor.issues_of({"ok": True}) == []
+    tip = {"id": "6.5", "title": "We didn't spot a guarantee", "severity": "MINOR", "suggestion": True}
+    assert monitor.issues_of(result(findings=[F1, tip])) == monitor.issues_of(result(findings=[F1]))   # a tip isn't a problem
 
 
 def test_diff_new_fixed_and_score_change():

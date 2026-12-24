@@ -84,9 +84,11 @@ def status_page(jid, st):
     phase = st.get("phase", "starting")
     pct = {"queued": 5, "measuring": 40, "scoring": 70, "rendering": 85, "done": 100, "error": 100}[phase]
     if phase == "done":
+        result = (f"<b>{st['score']}/100</b>, Grade {st['grade']}" if st.get("score") is not None
+                  else "no grade: we could not judge this site fairly. The report says why.")
         return page("Audit complete", f"""
 <h1>Audit complete</h1>
-<p class=sub>{st['name']} — <b>{st['score']}/100</b>, Grade {st['grade']}</p>
+<p class=sub>{st['name']} — {result}</p>
 <div class=card><a href="/job/{jid}/audit.pdf"><button>Download the branded PDF</button></a>
 <p class=note><a href="/">Run another audit</a></p></div>""")
     if phase == "error":
@@ -94,7 +96,7 @@ def status_page(jid, st):
 <h1>Audit hit a wall</h1>
 <div class=card><p>{st.get('error', 'unknown error')}</p>
 <p class=note><a href="/">Try another URL</a></p></div>""")
-    label = {"queued": "Queued…", "measuring": "Measuring the live site (33-check suite)…",
+    label = {"queued": "Queued…", "measuring": "Measuring the live site (up to 38 checks)…",
              "scoring": "Scoring against the pinned rubric…",
              "rendering": "Rendering your branded PDF…"}.get(phase, "Working…")
     return page("Auditing…", f"""

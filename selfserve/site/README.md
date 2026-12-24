@@ -109,7 +109,7 @@ The pages are for busy shop owners. `tests/test_site.py` checks every page an ow
 
 - No technical name outside brackets (each search page may use the words it is found by), no sentence over
   30 words, no dash as punctuation, and the sales pages read at eighth-grade level or lower.
-- Every number (25 links, 40 files, 90 addresses, 20 to 65 characters...) is compared with the constant in
+- Every number (25 links, 60 files, 90 addresses, 20 to 65 characters...) is compared with the constant in
   `runner.py`, `f1_measure.py`, `f1_pages.py`, `f1_trust.py` or `audit_pipeline.py`, and every fallback price
   with `square_api.PLANS`. Change the code and the test tells you which page to change.
 - The sample finding on the home page is the real text of that finding.
