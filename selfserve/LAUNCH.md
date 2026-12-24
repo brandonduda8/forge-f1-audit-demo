@@ -11,7 +11,7 @@ only you (Brandon) can do, in order. The practice round comes first, so no real 
 
 ## 1. Merge the pull requests, then protect the branch (20 min)
 
-**Merge.** On `forge-f1-audit-demo`, merge pull requests **#9 to #17, in that order, all together**: each one builds on the one
+**Merge.** On `forge-f1-audit-demo`, merge pull requests **#9 to #18, in that order, all together**: each one builds on the one
 before it, so stop only after the last. If there are newer ones with higher numbers for the same work, they follow in order too.
 
 **Protect.** From then on, nothing should reach `main` with a failing test: Render puts what is on `main` live.
