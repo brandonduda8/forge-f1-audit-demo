@@ -1,16 +1,19 @@
 name: selfserve-checkup
-# Tests the $29 checkup. Runs on pull requests that touch it, or by hand.
-# The "public smoke" step runs the FREE (light) check against three large public
+# Tests the $29 checkup. Runs on every pull request, or by hand.
+# The first job, "checkup tests", is one of the checks a pull request must pass (selfserve/branch-protection.json), so
+# it may not be limited to some paths: a required check that never starts blocks its pull request for ever.
+# The second one asks real public websites. It isn't required: their bad day must not block a fix.
+# It runs the FREE (light) check against three large public
 # sites: three addresses per site (homepage, robots.txt, sitemap.xml) and the redirects on the way,
 # then one paid-mode report on example.com (a one-page site, so only a handful of requests).
 on:
   pull_request:
-    paths: ["selfserve/**", "audit-demo/**", "f1-audit-product/**", "requirements.txt", ".github/workflows/selfserve-checkup.yml"]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   test:
+    name: checkup tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -18,13 +21,23 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -r requirements.txt pytest cryptography
+      - run: pip install -r requirements.txt pytest cryptography pyyaml
       - name: Unit and end-to-end tests (local fixtures, fake Square)
         run: python -m pytest -q -p no:cacheprovider selfserve/api/tests
       - name: Site tests
         run: |
           if [ -d selfserve/site/tests ]; then python -m pytest -q -p no:cacheprovider selfserve/site/tests; fi
           if [ -f selfserve/site/tests/test_render.mjs ]; then node selfserve/site/tests/test_render.mjs; fi
+  smoke:
+    name: public smoke (not required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
       - name: Public smoke (free check, 3 addresses per site)
         run: |
           mkdir -p smoke

@@ -19,7 +19,7 @@ Sandbox is Square's practice mode. It uses test cards and no real money moves.
 
 ## 2. Put them into Render (and nowhere else)
 
-In Render, open the Apex Forge API service, go to **Environment**, and add:
+`LAUNCH.md`, step 2, has the list of all settings. These three are the Square ones you need first. In Render, open the Apex Forge API service, go to **Environment**, and fill in:
 
 | Key | Value |
 |---|---|
@@ -72,7 +72,7 @@ sandbox first.) The last line the command prints is the plan **variation id**.
 Copy it into Render as `SQUARE_MONITOR_PLAN_VARIATION_ID`, then save. Run `doctor` again. It should now say
 "Monthly Monitoring plan found: $29.00 a month". The Monthly Monitoring option appears on the site only after this
 step, and only while buyer emails work (the buyer needs a copy of the renewal terms and the cancel link; see
-`LAUNCH.md`, step 5).
+`LAUNCH.md`, step 2).
 
 If you change a monitoring price later, or a plan's shape no longer matches your settings (one price vs. an intro
 price), `doctor` shows a FAIL line. Run `create-monitor-plan --force` to make a plan at the new prices, then paste
@@ -127,7 +127,8 @@ When sandbox works, do the same steps with **Production** selected in the Develo
    because this creates a real plan. Paste the new variation id into Render. Sandbox and production ids are
    different, so the sandbox variation id won't work in production.
 4. Add the production webhook subscription with the same five events. Put its signature key into Render.
-5. Set up buyer emails (`LAUNCH.md`, step 5). Until they and the webhook work, the site sells nothing.
+5. Everything else that real sales need is in `LAUNCH.md`, steps 2 and 3 (emails, storage, `TRUSTED_PROXY_HOPS`). Until all of it works, the site sells nothing, and
+   `/health?deep=1` says what is missing.
 6. Run `doctor` until there are no FAIL lines. It checks the settings in your own terminal, so export the webhook and
    mail settings there too, or expect FAIL lines for the ones you left out.
 
@@ -152,6 +153,8 @@ When sandbox works, do the same steps with **Production** selected in the Develo
   refund. Once a day it looks 180 days back for refunds that never got through.
 - An order you mark as completed in the Dashboard is yours: Square doesn't let us write on it any more, so the server leaves
   it alone and tells you once if its buyer was still owed something.
+- An order counts as paid when its finished payments add up to its price (part gift card, part card). A refund goes back to each of them. When less than the price
+  came in, there is no report, and when more did, the buyer paid too much: either way you get one email.
 - Three cases need you, and the buyer is told to write in: an order you closed by hand in the Dashboard, a monthly plan
   that can't be tied to its payment (item 2 below), and a refund Square keeps turning down. Refund those in the Dashboard.
 - Part of a payment sent back from the Square Dashboard (a goodwill refund) doesn't take the report away. A full

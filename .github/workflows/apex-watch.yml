@@ -3,8 +3,12 @@ name: apex-watch
 # Square, buyer emails, the checker, the PDF maker, and nobody left waiting. When it isn't, this
 # run fails and GitHub emails the repository's owner. It works from outside, so it also notices
 # when the whole server is gone, which the server itself can't tell anyone.
-# The same visit keeps the free server awake, so its own sweep for unserved buyers goes on.
-# Does nothing until this repository secret exists:
+# This visit does NOT keep a free server awake: Render puts one to sleep 15 minutes after its last visitor, and
+# this comes every 30 minutes (often later: GitHub runs scheduled jobs when it has room). What it does is wake it. A
+# server that wakes up first looks for buyers who are still owed something, and goes on while it's awake. So with
+# this watch switched on, somebody who was missed waits about half an hour; without it, until the next visitor,
+# sale or Square notice wakes the server.
+# Switched off, and it says so on every run, until this repository secret exists:
 #   APEX_API_BASE    e.g. https://apex-checkup-api.onrender.com  (https only)
 # Optional secret:
 #   APEX_SITE_ORIGIN the website's own address; its home page is then checked too
@@ -27,7 +31,15 @@ jobs:
       - name: Look at the live checkup
         run: |
           set -u
-          if [ -z "${APEX_API_BASE:-}" ]; then echo "APEX_API_BASE is not set: nothing to do."; exit 0; fi
+          if [ -z "${APEX_API_BASE:-}" ]; then
+            echo "::warning title=Nobody is watching the checkup::apex-watch is switched off: the repository secret APEX_API_BASE is missing (selfserve/LAUNCH.md, step 6)."
+            {
+              echo "## apex-watch is switched off"
+              echo "The repository secret \`APEX_API_BASE\` is missing, so nobody looks whether the live checkup works, and nobody"
+              echo "would tell you if it were gone. How to switch it on: \`selfserve/LAUNCH.md\`, step 6."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+            exit 0
+          fi
           for a in "$APEX_API_BASE" "${APEX_SITE_ORIGIN:-https://}"; do
             case "$a" in https://*) ;; *) echo "The addresses must start with https://"; exit 1 ;; esac
           done
@@ -35,14 +47,14 @@ jobs:
           # five looks, two minutes apart: a sleeping server, a redeploy or a hiccup is no alarm
           for i in 1 2 3 4 5; do
             rm -f "$RUNNER_TEMP/state"      # never show an older answer than this look's
-            code=$(curl -sS -m 90 -o "$RUNNER_TEMP/state" -w '%{http_code}' "$api/health?deep=1" || echo 000)
+            code=$(curl -sS -m 90 -o "$RUNNER_TEMP/state" -w '%{http_code}' "$api/health?deep=1&by=watch" || echo 000)
             site=200
             if [ -n "${APEX_SITE_ORIGIN:-}" ]; then
               site=$(curl -sS -m 60 -o /dev/null -w '%{http_code}' "${APEX_SITE_ORIGIN%/}/" || echo 000)
             fi
             if [ "$code" = 200 ] && [ "$site" = 200 ]; then echo "Everything works."; exit 0; fi
             echo "Look $i: API answered $code, website answered $site"
-            head -c 600 "$RUNNER_TEMP/state" 2>/dev/null | tr -cd '[:print:]'; echo
+            head -c 1500 "$RUNNER_TEMP/state" 2>/dev/null | tr -cd '[:print:]'; echo
             if [ "$i" != 5 ]; then sleep 120; fi
           done
           echo "::error::The checkup is not working. The part that says false above is the one to look at (selfserve/RUNBOOK.md)."

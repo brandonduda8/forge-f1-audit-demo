@@ -51,7 +51,7 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - A homepage that answers with an HTTP error or a bot-check page is never graded; the paid run becomes refundable.
 - Each run is a separate process with no secrets in its environment and no proxy settings.
 - Payment check: the order must be at our Square location and carry our marker (`apex-checkup-v1`), have a
-  COMPLETED payment for that order of at least the price in USD, and be under 30 days old. The website is the
+  COMPLETED payments that add up to at least the price in USD, and be under 30 days old. The website is the
   one normalized and stored on the order before checkout, so one payment can't audit other sites.
 - Webhook: `x-square-hmacsha256-signature` is checked (HMAC-SHA256 of notification URL + raw body, constant-time
   compare) before anything is read. A good event only starts building the report early; the report itself still
@@ -62,9 +62,14 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - Free checks and paid reports have separate one-at-a-time worker pools; parallel loads of one report share one run.
 - `POST /api/find` (email + website) emails a lost report link to the address that paid. A link opens the report and
   can cancel a subscription, so it is never shown on the page, and the answer never says whether anything was found.
-- With production Square, checkout stays off until buyer emails work (the server signs in to the mail provider to check) and the webhook
-  is set: without them a buyer who
-  closes the tab has no way back to the report. Sandbox sells without email.
+- With production Square, checkout stays off until buyer emails work (the server signs in to the mail provider to check), finished reports can be saved, the webhook
+  is set, the owner's address is set and `TRUSTED_PROXY_HOPS` is measured: without them a buyer who closes the tab has no way back to the report, or one
+  computer could use up everyone's checkouts. `/health?deep=1` says what is missing. Sandbox sells without all that.
+- A web address over 255 characters is refused before anyone pays: Square keeps no more than that on an order, and cut short it would be another address.
+- Payment notices with a wrong signature change nothing and alarm nobody. The health page calls `notices` bad only after a real sale (one Square itself showed us as
+  paid) that no good notice followed within 15 minutes, or when a notice about such a sale is signed with another key. A stranger would have to buy something to cause that.
+- The server looks at itself every 30 minutes and mails the owner after two bad looks at least a minute apart, and once more when it's over. What it told, it notes in the
+  storage, so a restart (a free server is restarted every time it wakes up) neither repeats nor forgets it.
 - One buyer, one email, also when two servers run at once: the server that is about to send writes its name on the
   Square order first (`apex_mailing`). If it dies before the email is out, the next one takes over five minutes later.
 - Rate limits: free check 5 per visitor and 3 per website per hour, 20 in all per ten minutes; checkouts 10 per visitor per
@@ -78,7 +83,7 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
   second, so guessing costs Square three requests a second at most. All of these together hold about half of the
   150 connections, and no order gets more than 5 requests at a time or 120 an hour.
 - **Set `TRUSTED_PROXY_HOPS` before launch.** It says how many proxies in front of the server to believe in `X-Forwarded-For`;
-  `LAUNCH.md` step 6 says how to measure it. Without it anyone can invent a new address for every request, so the limits "per visitor" stop
+  `LAUNCH.md` step 3 says how to measure it, and nothing real is sold before. Without it anyone can invent a new address for every request, so the limits "per visitor" stop
   nobody, and only the limits per order, per website and in all hold.
 - An address is only ever a real IP address (an IPv6 one counts by its /64); anything else a header says is ignored.
 
