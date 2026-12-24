@@ -52,6 +52,12 @@ R_FULL_LOOKS = "the free check reads only your homepage, and this may be on anot
 def _you(t): return f"You can do this yourself. About {t}."
 def _web(t): return f"A job for your web person. About {t}."
 def _host(t): return f"A job for your website host. About {t}."
+def _mail(t): return f"A job for your web person or email provider. About {t}."
+
+
+# a wrong line in these settings can stop the owner's own email, so nobody should try it alone
+MAIL_CARE = "Don't try this one alone, because a mistake here can stop your own email. "
+MAIL_TEST = " Then send a test email to someone outside your business."
 
 
 def effort_minutes(effort):
@@ -182,16 +188,15 @@ FIXES = {
          _todo("In your browser, type your website address and add the file name shown above. If you see text or a download starts, call your web person "
                "today. They should block the file and change every password in it.",
                "Please check today if anyone can open private files on our website (.env and .git). Block them, and change every password and key in them.")),
- "8.5": ("MAJOR", "No list of who may send your email (SPF)", _you("15 minutes"),
-         _todo("Ask your email provider for the line of text that lists who may send your email. Log in where you bought your website name, open the "
-               "domain settings, and add that line. If you only use an address such as Gmail, ask your web person to block all email from your website's name.",
-               "Please add a list of who may send email for our domain, with only the services we use (SPF record, ending in ~all or -all).")),
- "8.6": ("MAJOR", "No rule against fake email in your name (DMARC)", _you("15 minutes"),
-         _todo("Get the list of who may send your email right first. Then ask your email provider to help you add a rule for fake email. It goes in the "
-               "same domain settings.",
-               "Please add a rule for fake email to our domain, and send its reports to us (DMARC record at _dmarc, starting with v=DMARC1; p=none).")),
- "8.7": ("MINOR", "Your email isn't signed as yours (DKIM)", _you("15 minutes"),
-         _todo("Look for email signing in the settings of your email provider and turn it on. Add the line it gives you to your domain settings.",
+ "8.5": ("MAJOR", "No list of who may send your email (SPF)", _mail("15 minutes"),
+         _todo(MAIL_CARE + "Ask your email provider or web person to add the list, with every service that sends email for you." + MAIL_TEST,
+               "Please add a list of who may send email for our domain, with only the services we use. Check with us which ones those are, and test our email "
+               "afterwards (SPF record, ending in ~all or -all).")),
+ "8.6": ("MAJOR", "No rule against fake email in your name (DMARC)", _mail("15 minutes"),
+         _todo(MAIL_CARE + "Get the list of who may send your email right first. Then ask your email provider or web person to add a rule that only watches at the start." + MAIL_TEST,
+               "Please add a rule for fake email to our domain, and send its reports to us. Start with one that only watches (DMARC record at _dmarc, starting with v=DMARC1; p=none).")),
+ "8.7": ("MINOR", "Your email isn't signed as yours (DKIM)", _mail("15 minutes"),
+         _todo(MAIL_CARE + "Ask your email provider how to turn on signing, and let them or your web person add the line it needs." + MAIL_TEST,
                "Please turn on signing for our email and add the key to our domain settings (DKIM).")),
 }
 
@@ -227,12 +232,11 @@ FIX_AT = {
  ("8.3", 0): ("CRITICAL", "Your security certificate runs out this week", _host("15 minutes"),
          _todo("Call or write to your website host today. Ask them to renew your certificate now and to make it renew by itself.",
                "Our security certificate runs out within 7 days. Please renew it today and turn on automatic renewal (SSL certificate).")),
- ("8.5", 0.5): ("MAJOR", "The list of who may send your email has a problem (SPF)", _you("15 minutes"),
-         _todo("Ask your email provider for the right line of text. Log in where you bought your website name, open the domain settings, and replace the old line. "
-               "There should be only one.",
-               "Please correct the list of who may send email for our domain. We need one record, with only our services (SPF, ending in ~all or -all, never +all).")),
- ("8.6", 0.5): ("MINOR", "Your rule against fake email only watches (DMARC)", _you("10 minutes"),
-         _todo("First make sure your own email passes. Your email provider can tell you. Then change the rule so that fake email goes to spam.",
+ ("8.5", 0.5): ("MAJOR", "The list of who may send your email has a problem (SPF)", _mail("15 minutes"),
+         _todo(MAIL_CARE + "Ask your email provider or web person to correct the list. There should be only one, with every service that sends email for you." + MAIL_TEST,
+               "Please correct the list of who may send email for our domain. We need one record, with only our services. Test our email afterwards (SPF, ending in ~all or -all, never +all).")),
+ ("8.6", 0.5): ("MINOR", "Your rule against fake email only watches (DMARC)", _mail("10 minutes"),
+         _todo(MAIL_CARE + "First have your email provider or web person make sure that your own email passes. Then ask them to change the rule so that fake email goes to spam." + MAIL_TEST,
                "Once our own email passes, please change our rule for fake email so that it goes to spam (DMARC, from p=none to p=quarantine).")),
 }
 
@@ -439,6 +443,8 @@ KIND_NAMES = {"home": "a home or trade service", "restaurant": "a food business"
 NEEDED_BY = {"4.5": {"home"}, "6.2": {"home"}, "6.5": {"home"},
              "5.2": {"home", "restaurant", "shop", "salon", "health", "professional", "other", "unknown"}}      # nobody reviews a church
 FORM_NEEDED = {"home", "professional", "health", "unknown", "other"}
+LIVES_FROM_CALLS = {"home", "health"}        # a missing number is only a big problem for these
+WALK_IN = {"restaurant", "shop", "salon", "church", "school", "other"}       # an address is a way to reach them
 HOURS_AND_PLACE = {"home", "restaurant", "shop", "salon", "health"}
 
 FORM_ASK = "Please add a short contact form to our website, with a box for a name, a phone number or email, and a message. Then send us a test."
@@ -665,6 +671,9 @@ def _s_maps(v, f, kind, ev):
         else (0, "We found no link to Google Maps or to your Google listing on your homepage.")
 
 
+NO_SECURE_STEP = "Your old address doesn't lead to a secure one (https)"
+
+
 def _s_https(v, f, kind, ev):
     err = ev.get("https_error")
     if v.get("https"):
@@ -689,10 +698,15 @@ def _s_https(v, f, kind, ev):
         return 0, cert[err], {"severity": "MAJOR" if err == "unverified" else "CRITICAL", "title": title, "effort": _host("15 minutes"), "impact": warned, "fix": fix}
     if f.get("https_works"):
         return 0.5, "Your website has a secure address, and it works. But people who use the old address are not sent on to it (http to https).", \
-            {"severity": "MINOR", "title": "Your old address doesn't lead to the secure one (https)", "effort": _host("15 minutes"),
+            {"severity": "MINOR", "title": NO_SECURE_STEP, "effort": _host("15 minutes"),
              "impact": 'People who use the old address see "Not secure" in their browser, even though you have a secure one.',
              "fix": _todo("Look in your hosting settings for an option that forces the secure address, and turn it on.",
                           "Please send every visitor of our old address on to the secure one (force https, 301 redirect).")}
+    if ev.get("mode") == "light" and not err and str(f.get("given") or "").lower().startswith("http://"):
+        # three addresses and no more: whether a secure one works too is for the full report to say
+        return 0.5, ("The address you typed opened without a secure connection, and did not send us on to a secure one (http, not https). "
+                     "The free check doesn't try the secure address itself. The full report does."), \
+            {"severity": "MINOR", "title": NO_SECURE_STEP, "effort": _host("15 minutes"), "impact": 'People who use this address see "Not secure" in their browser.'}
     if err or f.get("https_works") is False:
         return 0, "Your website only opened without a secure connection (http). Its secure address did not work when we tried it (https)."
     return 0, "Your website opened without a secure connection, and did not switch to one (http, not https)."
@@ -738,12 +752,15 @@ def _s_phone_top(v, f, kind, ev):
     if f.get("maybe"):
         return None, "your homepage may show a phone number, but it is written in a way our checker doesn't know"
     said = "We found no phone number in the words of your homepage. We can't read one that is inside a picture."
-    if f.get("other_ways"):
-        return 0, said, \
-            {"severity": "MAJOR" if kind in ("home", "health") else "MINOR", "fix": _todo(
-                "If you take calls, put your phone number at the top of the homepage. Type it as text, not inside a picture.",
-                "Please put our phone number at the top of every page, as text people can tap to call (a tel: link).")}
-    return 0, said
+    if not f:
+        return 0, said
+    if_calls = _todo("If you take calls, put your phone number at the top of the homepage. Type it as text, not inside a picture.",
+                     "Please put our phone number at the top of every page, as text people can tap to call (a tel: link).")
+    if kind in LIVES_FROM_CALLS:
+        # the free check doesn't open the page that may have the number
+        return (0, said, {"severity": "MAJOR", "fix": if_calls}) if f.get("other_ways") or f.get("later") else (0, said)
+    another = f.get("other_ways") or f.get("later") or (kind in WALK_IN and f.get("address"))
+    return 0, said, {"severity": "MINOR" if another else "MAJOR", "fix": if_calls}
 
 
 def _s_form(v, f, kind, ev):
@@ -769,7 +786,7 @@ def _s_form(v, f, kind, ev):
     if f.get("frame"):
         return None, "Your homepage shows a frame from another website that may hold a form, and we can't look inside it."
     if f.get("drawn") or c.get("drawn"):
-        return None, "Your website has a place where a program may put a form, or a form whose code doesn't say what it asks for. We can't tell if people can reach you with it."
+        return None, "Your website has a place where a program may show a form or a chat window, and our checker can't see what it shows."
     if kind not in FORM_NEEDED:
         return None, f"We found no contact form. That is normal for {KIND_NAMES.get(kind, 'this kind of business')}, so it isn't counted."
     if c.get("state") == "unread":
@@ -811,17 +828,17 @@ def _s_path(v, f, kind, ev):
             return 0, "We found no contact link on your homepage."
         return (1, f"Your contact link leads to {_short(v['contact_links'][0])}, which has a form or call link.") if v["form_or_tel_on_target"] \
             else (0, f"Your contact link leads to {_short(v['contact_links'][0])}. We found no form or call link there.")
+    ways = [w for w, k in (("a form", "home_form"), ("a call link", "home_tel"), ("an email address", "home_mail"),
+                                 ("a phone number", "home_phone")) if f.get(k)][:2]
     if c.get("state") == "gone":
         return 0, f"Your contact link leads to {_short(c['target'])}, and that page is missing (page not found).", \
-            {"title": "Your contact link leads to a missing page", "fix": _todo(
+            {**({} if ways or f.get("hidden") else {"severity": "CRITICAL"}), "title": "Your contact link leads to a missing page", "fix": _todo(
                 "Click the contact link on your homepage to see it. Then point it at your real contact page, or put that page back.",
                 "The contact link on our homepage leads to a missing page. Please point it at the right page or put the page back.")}
     if c.get("ok"):
         return 1, f"Your contact link leads to {_short(c['target'])}, where people can reach you."
     if c.get("state") == "service":
         return 1, f"Your homepage links to your page on {site_text(c['service'], 40)}."
-    ways = [w for w, k in (("a form", "home_form"), ("a call link", "home_tel"), ("an email address", "home_mail"),
-                                 ("a phone number", "home_phone")) if f.get(k)][:2]
     if ways:
         return 1, f"People can reach you straight from your homepage. It has {' and '.join(ways)}."
     if c.get("state") == "unsure":
@@ -836,9 +853,15 @@ def _s_path(v, f, kind, ev):
             {"title": "Your contact page gives no way to reach you", "fix": _todo(
                 "Open your contact page and add your phone number, your email address or a short form. Then try it yourself.",
                 "Please add our phone number, email address and a short form to our contact page.")}
-    if f.get("more"):                                # the way there may have a name we don't know
-        return _unspotted(f, "We didn't spot a contact link, form, phone number or email address on your homepage.", "We didn't spot a way to get in touch on your homepage")
-    return 0, "We found no contact link, form, phone number or email address on your homepage, and no other pages.", {"title": "No way to get in touch on your homepage"}
+    said, n = "We found no contact link, form, phone number or email address on your homepage", f.get("read", 0)
+    if kind in WALK_IN and f.get("address"):
+        return None, f"{said}. Your address is there, and that can be enough for a place that people walk into. So it isn't counted."
+    if f.get("hidden"):
+        return None, "one of your pages may show a form or a chat window that our checker can't see"
+    if f.get("unread"):                              # the way there may have a name we don't know
+        return _unspotted(f, said.replace("found no", "didn't spot a") + ".", "We didn't spot a way to get in touch on your homepage", severity="MINOR")
+    return 0, said + (f", and none on the {f'{n} other pages' if n > 1 else 'other page'} we read." if n else ", and no other pages."), \
+        {"severity": "CRITICAL", "title": f"No way to get in touch on your {'website' if n else 'homepage'}"}
 
 
 def _s_response(v, f, kind, ev):
@@ -877,6 +900,8 @@ def _s_hours(v, f, kind, ev):
 
 
 def _s_reviews(v, f, kind, ev):
+    if not v and f.get("drawn"):
+        return None, "your website has a headline for reviews with nothing under it in the page's code. A program may fill it in, and our checker can't see that"
     return (1, "Your website shows customer reviews or links to them.") if v else \
         _unspotted(f, f"We didn't spot customer reviews {_where(f)}.", "We didn't spot customer reviews on your website")
 
@@ -889,11 +914,6 @@ def _s_about(v, f, kind, ev):
 def _s_license(v, f, kind, ev):
     if v:
         return 1, "Your website mentions a license, insurance or bonding."
-    if f.get("denied"):
-        return 0, f"The only words about a license or insurance {_where(f)} say that you don't have one.", \
-            {"severity": "MAJOR", "title": "Your website says you aren't licensed or insured", "fix": _todo(
-                "Find that sentence on your website. If it is out of date, change it. If it is true, you were right to say so.",
-                "Our website says that we aren't licensed or insured. Please change that sentence. We will send you the new words.")}
     return _unspotted(f, f"We didn't spot words about a license or insurance {_where(f)}.", "We didn't spot a license or insurance")
 
 
@@ -981,6 +1001,48 @@ SCORERS = {"1.1": _s_ttfb, "1.5": _s_weight, "1.6": _s_images, "1.7": _s_blockin
            "6.1": _s_about, "6.2": _s_license, "6.3": _s_stock, "6.4": _s_social, "6.5": _s_guarantee, "6.6": _s_links}
 
 
+LANGUAGES = {"en": "English", "es": "Spanish", "fr": "French", "de": "German", "it": "Italian", "pt": "Portuguese", "pl": "Polish", "nl": "Dutch", "ru": "Russian", "uk": "Ukrainian",
+             "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "vi": "Vietnamese", "tl": "Tagalog", "fil": "Filipino", "ar": "Arabic", "he": "Hebrew", "hi": "Hindi", "ur": "Urdu", "fa": "Persian",
+             "gu": "Gujarati", "pa": "Punjabi", "ta": "Tamil", "te": "Telugu", "tr": "Turkish", "el": "Greek", "cs": "Czech", "sk": "Slovak", "ro": "Romanian", "hu": "Hungarian", "bg": "Bulgarian",
+             "lt": "Lithuanian", "lv": "Latvian", "et": "Estonian", "sv": "Swedish", "da": "Danish", "no": "Norwegian", "nb": "Norwegian", "nn": "Norwegian", "fi": "Finnish", "ga": "Irish", "cy": "Welsh",
+             "ht": "Haitian Creole", "th": "Thai", "id": "Indonesian", "ms": "Malay", "sr": "Serbian", "hr": "Croatian", "sl": "Slovenian", "sq": "Albanian", "am": "Amharic", "so": "Somali", "sw": "Swahili"}
+
+# ---------------------------------------------------------------- the grade can't be better than the worst open problem
+
+GRADES = (("A", 90), ("B", 75), ("C", 60), ("D", 40), ("F", 0))
+WEIGHTY = {"3.7", "4.4", "8.3"}                      # with these open and important, no A: the connection, the way to reach the owner, the certificate
+
+
+def grade_of(total):
+    return next(g for g, least in GRADES if total >= least)
+
+
+def holds_down(checks):
+    """(best grade, highest score, [(check id, title)]) while a problem that matters more than its points is open, or None.
+    One rule for the free check and the paid report, and for graded and ungraded areas alike: with anything urgent open a C is the best
+    there is. With no secure connection, a dead way to get in touch or a certificate that is about to run out it is a B."""
+    fails = [(c, advice(c, d)) for c, d in split_results(checks)[0]]
+    for sev, among, best in (("CRITICAL", None, "C"), ("MAJOR", WEIGHTY, "B")):
+        found = [(a[0], a[2], (c, a[1])) for c, a in fails if a[0] == sev and (among is None or c in among)]
+        if found:
+            above = min(least for _g, least in GRADES if least > dict(GRADES)[best])
+            return best, above - 1, first_things(found, len(found))
+    return None
+
+
+def grade_line(grade, raw, held):
+    """The one sentence or two beside the grade. raw is what the points alone add up to."""
+    if not held or grade in ("D", "F"):
+        return GRADE_LINES[grade]
+    best, most, problems = held
+    first, n, word = problems[0][1], len(problems), "urgent" if best == "C" else "important"
+    if raw <= most:
+        return f"{GRADE_LINES[grade]} Start with this one: {first}."
+    return (f"Our checks add up to {raw} out of 100. " +
+            (f"But one {word} problem holds your grade down: {first}. Until it is fixed" if n == 1 else
+             f"But {n} {word} problems hold your grade down. The first one: {first}. Until they are fixed") + f", we give no more than a {best}.")
+
+
 def score(ev):
     """Apply the thresholds to the evidence. Returns {"categories", "sections", "total", "grade",
     "check_scores", "limited"}. A check that couldn't be answered has score None and counts for
@@ -1053,7 +1115,8 @@ def score(ev):
         elif cid == "7.4" and limited and not v["valid"]:
             put(cid, None, not_checked(cid, limited["reason"]))
         elif cid == "7.4":
-            put(cid, 1 if v["valid"] else 0, f'Your website says it is in "{site_text(v["lang"], 20)}".' if v["valid"] else
+            name = LANGUAGES.get(str(v["lang"]).lower().split("-")[0])
+            put(cid, 1 if v["valid"] else 0, (f"Your website says that it is in {name}." if name else f'Your website names its language with the code "{site_text(v["lang"], 20)}".') if v["valid"] else
                 ("We found no language setting on your homepage." if not v["lang"] else f'Your website gives "{site_text(v["lang"], 20)}" as its language, and that is not a valid code.'))
         elif cid == "7.5":
             n, b3, b45 = v["n_pairs"], v["below_3"], v["below_4_5"]
@@ -1154,9 +1217,11 @@ def score(ev):
                 c["score"] = None
         return {"categories": cats, "sections": sections, "total": None, "grade": None, "check_scores": res,
                 "limited": dict(limited) if limited else {"code": "too_little", "reason": R_TOO_LITTLE}}
-    total = round(sum(c["score"] * c["weight"] for c in measured) / wsum)
-    grade = "A" if total >= 90 else "B" if total >= 75 else "C" if total >= 60 else "D" if total >= 40 else "F"
-    return {"categories": cats, "sections": sections, "total": total, "grade": grade, "check_scores": res, "limited": None}
+    raw = round(sum(c["score"] * c["weight"] for c in measured) / wsum)
+    held = holds_down(res)
+    total = min(raw, held[1]) if held else raw       # the number and the letter always say the same
+    grade = grade_of(total)
+    return {"categories": cats, "sections": sections, "total": total, "grade": grade, "grade_line": grade_line(grade, raw, held), "check_scores": res, "limited": None}
 
 CAT_LINES = {
     "Speed": "How fast your homepage answers and loads.",
@@ -1393,7 +1458,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
         A("")
         worst = sorted([c for c in CATEGORIES if (sc["categories"][c[0]]["score"] or 100) < 90 or sc["categories"][c[0]]["score"] == 0],
                        key=lambda c: sc["categories"][c[0]]["score"])[:2]
-        text = f"**In plain English:** {GRADE_LINES[sc['grade']]} "
+        text = f"**In plain English:** {_md_text(sc.get('grade_line') or GRADE_LINES[sc['grade']], 500)} "
         if worst:
             text += ("The weakest area is " if len(worst) == 1 else "The weakest areas are ") + \
                 " and ".join(f"{c[0]} ({sc['categories'][c[0]]['score']} out of 100)" for c in worst) + "."

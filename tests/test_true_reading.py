@@ -56,28 +56,28 @@ SAYS = {
     "hours": (rd.says_hours,
               ["Mon-Fri: 8am-5pm", "Monday - Friday 8:00 AM - 5:00 PM", "M-F 8-5", "Mo\u2013Fr 08.00\u201317.00", "Open daily 11am \u2013 10pm", "Hours: 9-5 Monday thru Friday",
                "Open 24/7", "Closed Sundays", "Hours 10:00-18:00", "We're open until 9pm", "Mon<br>8:00 a.m. \u2013 5:00 p.m.", "<table><tr><td>Monday</td><td>8 AM to 5 PM</td></tr></table>",
-               "Friday &amp; Saturday 5pm\u2013midnight", "By appointment only", "Lunch: 11:30am\u20132pm Tue-Fri", "Wednesday: Closed"],
+               "Friday &amp; Saturday 5pm\u2013midnight", "By appointment only", "Lunch: 11:30am\u20132pm Tue-Fri", "Wednesday: Closed", "Hours: 9 to 5", "Office is staffed from nine to five", "Kitchen closes at 9", "Lunch 11:30-2, dinner 5-9"],
               ["Open house on 5 May", "Satisfaction guaranteed since 1995", "Open to new ideas", "Sunday school", "Saturday specials", "Friday night live",
-               "Our team is open and honest, 24 people", "Read chapters 9-5 of the book"]),
+               "Our team is open and honest, 24 people", "Read chapters 9-5 of the book", "Open house: Saturday 6 pm - 9 pm, June 14", "June 14, Saturday 6 pm - 9 pm", "Concert Friday 7pm-9pm", "Work takes 2-3 hours"]),
     "area": (rd.says_area,
-             ["Serving Elmhurst and Lombard", "Proudly serving DuPage County", "Areas we serve: Elmhurst", "Chicago and surrounding suburbs", "We cover all of DuPage County"],
-             ["Now serving breakfast", "Serving size: 2", "serving you since 1990", "We serve fresh food", "Self-serve kiosk"]),
+             ["Serving Elmhurst and Lombard", "Proudly serving DuPage County", "Areas we serve: Elmhurst", "Chicago and surrounding suburbs", "We cover all of DuPage County", "Free visits in Plainfield, Joliet and Oswego", "We proudly serve the western suburbs", "Based in Lombard, IL"],
+             ["Now serving breakfast", "Serving size: 2", "serving you since 1990", "We serve fresh food", "Self-serve kiosk", "We do not serve Cook County", "Closed in January, February and March", "Classes in English, Spanish and Polish", "We specialize in Roofing, Siding and Gutters", "Trust us in Wills, Trusts and Probate", "Thanks to Maria, Tom and Lee"]),
     "address": (rd.says_address,
                 ["123 Main St, Elmhurst, IL 60126", "18 Mill Street", "200 W Front St.", "1500 N. Lake Shore Drive", "10 Downing Street, London SW1A 2AA"],
                 ["We have 5 great ways to help", "30 years on the way to success", "100 percent the best place", "in 2024 our way"]),
     "response": (lambda s, t: rd.says_response(t),
-                 ["We respond within 1 hour", "Same-day service", "24/7 emergency", "We'll get back to you within one business day", "30-minute response", "Next-day appointments"],
+                 ["We respond within 1 hour", "Same-day service", "24/7 emergency", "We'll get back to you within one business day", "30-minute response", "Next-day appointments", "We come the same day"],
                  ["within 5 miles of downtown", "within our community", "Day spa", "two hours of fun"]),
     "reviews": (rd.says_reviews,
-                ["What our clients say", "Testimonials", "Read our Google reviews", "Rated 4.9 by customers", "\u2605\u2605\u2605\u2605\u2605", "120+ reviews", "<h3>Reviews</h3>", "<a href='/r'>Reviews</a>"],
-                ["Review our terms", "We review your policy", "dinner under the stars", "peer-reviewed", "Please review the agreement", "rated 5 amps", "stars and stripes"]),
+                ["What our clients say", "Testimonials", "Read our Google reviews", "Rated 4.9 by customers", "\u2605\u2605\u2605\u2605\u2605", "120+ reviews", "<h3>Reviews</h3><p>Quick and kind.</p>", "<a href='/r'>Reviews</a>"],
+                ["Review our terms", "We review your policy", "dinner under the stars", "peer-reviewed", "&ldquo;We do it right the first time.&rdquo; - Sam Ortiz, Owner", "&ldquo;The time is always right to do right.&rdquo; - Martin Luther King, Jr.", "Please review the agreement", "rated 5 amps", "stars and stripes"]),
     "about": (rd.says_about,
               ["About us", "Meet Dr. Lee", "Family-owned and operated", "Owner Jim Smith", "Hi, I'm Dana, the owner of Rivera", "Hi, I'm Dana! I have photographed families", "Our pastor Fr. Kevin", "A husband and wife team", "<a href='/a'>About</a>"],
               ["homeowners trust us", "home owner tips", "business owners love us", "For pet owners", "owner's manual", "How about a coffee", "Since 1998", "founded in 1988", "Established 2004", "20 years of experience"]),
-    "license": (lambda s, t: rd.says_license(t)[0],
-                ["Licensed &amp; insured", "Fully insured", "License #055-012345", "Lic. # 12345", "Never hire an unlicensed plumber. We are licensed."],
-                ["not licensed", "We are not licensed or insured", "unlicensed", "We aren't insured", "We accept most insurance", "License agreement", "creative license"]),
-    "guarantee": (lambda s, t: rd.says_guarantee(t)[0],
+    "license": (lambda s, t: rd.says_license(t),
+                ["Licensed &amp; insured", "Fully insured", "License #055-012345", "Lic. # 12345", "Lic. #104.017234", "We carry full liability and workers' comp", "Never hire an unlicensed plumber. We are licensed."],
+                ["not licensed", "We are not licensed or insured", "unlicensed", "We aren't insured", "We accept most insurance", "License agreement", "creative license", "We are not licensed in Wisconsin yet", "Hiring: must have a valid CDL license"]),
+    "guarantee": (lambda s, t: rd.says_guarantee(t),
                   ["Satisfaction guaranteed", "1-year warranty", "We guarantee our work", "money-back"],
                   ["no guarantee", "cannot guarantee", "without warranty of any kind", "We do not guarantee"]),
 }
@@ -95,7 +95,13 @@ def test_statements_are_read_as_a_person_reads_them(what):
     ("home", "Two Guys Moving Company", "Movers"), ("restaurant", "The Daily Grind | Coffee Shop", "Espresso and pastries"), ("restaurant", "Rosie's Bakery and Catering", "Wedding cakes"),
     ("shop", "Books & Co - Independent Bookstore", "Shop new arrivals"), ("salon", "Bella Nails & Spa", "Manicures"), ("health", "Paws Veterinary Clinic", "Pets and patients"),
     ("professional", "Lee CPA | Tax and Accounting", "Bookkeeping"), ("professional", "Homes by Ana - Realtor", "Real estate"), ("other", "Mike's Auto Repair", "Brakes and oil change"),
-    ("unknown", "Acme Industries", "We make widgets")])
+    ("unknown", "Acme Industries", "We make widgets"),
+    # a street or a town may borrow the word: a name ends in its trade
+    ("salon", "Church Street Barbers | Church Street, Evanston", "Fades, beards and haircuts"), ("home", "Chapel Hill Plumbing | Chapel Hill, NC", "Drains and water heaters"), ("shop", "Falls Church Florist", "Bouquets in Falls Church"),
+    ("home", "Academy Plumbing", "Leaks and drains in Elgin"), ("restaurant", "The Law Firm Cafe", "Espresso in the old law office"), ("professional", "Hotel Street Attorneys", "Lawyers on Hotel Street"),
+    ("church", "First Church of Lombard", "Sunday worship at 10"), ("church", "Chapel Hill Bible Church", "Come and worship with us"), ("school", "Oak Academy", "Admissions and tuition"), ("other", "Hotel Baker", "Rooms on the river"),
+    # one word alone proves nothing
+    ("unknown", "The Old Chapel", "Come by and see us"), ("unknown", "Academy", "We are open"), ("unknown", "Church Street Partners", "We help you grow"), ("unknown", "Church Street Studio", "Have a little faith in yourself"), ("unknown", "Parking Lot Striping Pros", "Lines that last")])
 def test_the_trade_is_read_from_the_page(want, title, h1):
     s = soup(f"<html><head><title>{title}</title></head><body><h1>{h1}</h1></body></html>")
     assert rd.business_kind(s, rd.PageText(s.body), [])["id"] == want
@@ -242,8 +248,9 @@ def test_certificate_problems_are_named_no_further_than_seen(monkeypatch):
 
 def test_odd_text_never_stalls_the_reader():
     for bit in ("630 555 ", "mon ", "not ", "within ", "9 A ", "80-A-A-A-A-", "{{", "x", "+1 ", "9", "0123 ", "hours 9 - 5 ", "- ", "N. ", "1 A ", "we ", "reply ", "what our ", "Serving ", "all of a ",
-                "1 rue ", "open ", "9 9 ", "(0", "i'm ", "a-", "throughout x "):
-        s = soup("<html><body><p>" + bit * (190_000 // len(bit)) + "</p></body></html>")
+                "1 rue ", "open ", "9 9 ", "(0", "i'm ", "a-", "throughout x ", "in Ab, ", "in Ab Cd, Ef ", "Ab Cd, Ef ", "\" ab ", "Ab C. ", "calls 24/7 ", "we do again ", "hours 9 ", "reviews ", "no reviews ", "not a b c ", "church street ", "lunch 1-2 ",
+                "| Church ", "june 14, "):
+        s = soup("<html><head><title>" + bit * 300 + "</title></head><body><p>" + bit * (190_000 // len(bit)) + "</p></body></html>")
         t = time.thread_time()                       # this thread's own work: what else the machine is doing doesn't count
         f1_measure.page_facts(s)
         assert time.thread_time() - t < 6, bit
