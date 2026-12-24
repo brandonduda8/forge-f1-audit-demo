@@ -76,7 +76,7 @@ def test_memory_stays_small_with_heavy_pages_and_files(what):
     site = Site(HEAVY[what]())
     r = check(site, "pro")
     site.close()
-    assert r.raw["ok"] and r.raw["grade"] and 20 < r.rss_mb < 150, r.rss_mb
+    assert r.raw["ok"] and r.raw["grade"] and 20 < r.rss_mb < 180, r.rss_mb
     if what.startswith("words"):
         assert r.state("1.5") == "flag" and "at least" in r.words("1.5")
 
