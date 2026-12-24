@@ -109,6 +109,24 @@ class Result:
         return next((n["reason"] for n in self.report.get("not_measured", []) if n["id"] == cid), "")
 
 
+def _watch_memory(pid, peak):
+    """The most memory (MB) the runner itself has used. Not wait4's ru_maxrss: Linux starts that count at the size of the
+    process that launched it, so under pytest it says how big pytest had grown (that was the 307-434 MB seen in CI)."""
+    while True:
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                started = RUNNER.encode() in f.read()                      # not yet: still a copy of this process
+            with open(f"/proc/{pid}/status") as f:
+                m = re.search(r"VmHWM:\s+(\d+)", f.read())
+        except OSError:
+            return
+        if started and m is None:
+            return                                                         # ended
+        if started:
+            peak[0] = max(peak[0], int(m.group(1)) / 1024)
+        time.sleep(0.01)
+
+
 def check(site, mode="full", path="/", env=None, timeout=200):
     e = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "SELFSERVE_TEST_ALLOW_LOOPBACK": "1", **(env or {})}
     t = time.time()
@@ -116,14 +134,12 @@ def check(site, mode="full", path="/", env=None, timeout=200):
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     timer = threading.Timer(timeout, p.kill)
     timer.start()
-    out, err = p.stdout.read(), p.stderr.read()
-    _pid, status, usage = os.wait4(p.pid, 0)
-    p.returncode = os.waitstatus_to_exitcode(status)
+    peak = [0.0]
+    threading.Thread(target=_watch_memory, args=(p.pid, peak), daemon=True).start()
+    out, err = p.communicate()
     timer.cancel()
-    p.stdout.close()
-    p.stderr.close()
     assert p.returncode == 0 and out.strip(), err[-2000:]
-    return Result(json.loads(out.strip().splitlines()[-1]), time.time() - t, usage.ru_maxrss / 1024,
+    return Result(json.loads(out.strip().splitlines()[-1]), time.time() - t, peak[0],
                   site.seen if isinstance(site, Site) else ())
 
 
