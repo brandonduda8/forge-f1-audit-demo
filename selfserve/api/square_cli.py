@@ -3,7 +3,8 @@
 Run it on your own computer with the server's settings exported in the terminal
 (see selfserve/SQUARE-KIT.md):
 
-  python selfserve/api/square_cli.py doctor                 check the settings and the Square account
+  python selfserve/api/square_cli.py doctor                 check the settings, the Square account and (when
+                                                            its settings are exported too) the mail server
   python selfserve/api/square_cli.py plans                  the plans and prices the site offers
   python selfserve/api/square_cli.py sales [--days N]       sales from Square for the last N days (default 30)
   python selfserve/api/square_cli.py create-monitor-plan    make the monitoring plan in Square's catalog
@@ -20,6 +21,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mailer  # noqa: E402
 import square_api as pay  # noqa: E402
 
 
@@ -33,9 +35,26 @@ def _monitor_price(first, monthly):
     return f"{_money(first)} for the first month, then {_money(monthly)} a month"
 
 
+def _mail_rows():
+    """Does the mail server let us in? Sends nothing."""
+    level = "FAIL" if pay.env_name() == "production" else "WARN"
+    if mailer.backend() == "off":
+        return [(level, "buyer emails are off (MAIL_BACKEND), so " + ("nothing is on sale" if level == "FAIL" else
+                 "Monthly Monitoring is hidden, and with production Square nothing would be on sale"))]
+    if not mailer.enabled():
+        return [("FAIL", "buyer emails need SMTP_HOST, MAIL_FROM and SITE_ORIGIN")]
+    if not mailer.owner():
+        return [(level, "ALERT_EMAIL (your own inbox) is not set" + (", so nothing is on sale" if level == "FAIL" else ""))]
+    if mailer.works():
+        return [("OK", "the mail server lets us in (from this computer; Render's free servers can only use port "
+                       "2525, so set SMTP_PORT=2525 there)")]
+    return [("FAIL", f"the mail server doesn't let us in ({mailer.why_not()}); check SMTP_HOST, SMTP_PORT, SMTP_USER, "
+                     "SMTP_PASSWORD and MAIL_FROM")]
+
+
 def cmd_doctor(_args, out):
     try:
-        rows = pay.check_setup()
+        rows = pay.check_setup() + _mail_rows()
     except Exception as e:                     # check_setup never raises; this is a last guard
         rows = [("FAIL", f"the check stopped unexpectedly ({type(e).__name__})")]
     for status, msg in rows:
@@ -49,8 +68,12 @@ def cmd_plans(_args, out):
     for p in pay.public_plans():
         price = (_monitor_price(p["first_cents"], p["cents"]) if p["kind"] == "subscription"
                  else _money(p["cents"]))
-        state = "" if p["available"] else "   (hidden: SQUARE_MONITOR_PLAN_VARIATION_ID is not set)"
+        state = ("   (hidden: SQUARE_MONITOR_PLAN_VARIATION_ID is not set)" if not p["available"] else
+                 "   (hidden until buyer emails work)" if p["id"] == "monitor" and not mailer.works() else "")
         print(f"{p['id']:<8} {price:<16} {p['label']}{state}", file=out)
+    if pay.env_name() == "production" and not (pay.webhook_ready() and mailer.owner() and mailer.works()):
+        print("NOTE nothing is on sale yet: buyer emails and the webhook must both work first "
+              "(as seen from this terminal's settings)", file=out)
     return 0
 
 

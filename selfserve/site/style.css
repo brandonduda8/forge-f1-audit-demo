@@ -123,7 +123,6 @@ section + section { border-top: 1px solid var(--border); }
 #find-form { max-width: 480px; margin-top: 16px; }
 #find-form label { display: block; font-weight: 600; margin: 14px 0 6px; }
 #find-form .btn { margin-top: 16px; }
-.find-result { margin-top: 16px; }
 input[type="url"], input[type="text"], input[type="email"] {
   width: 100%;
   font: inherit;

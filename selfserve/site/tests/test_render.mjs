@@ -250,15 +250,57 @@ test("report page: takes Square's orderId, or the order saved before checkout", 
   assert.equal(calls[0].url, "https://api.example.test/api/report?order_id=" + SID);
   assert.deepEqual(w.history.replaced, ["report.html?order_id=" + SID]);   // a clean link to bookmark
   mockFetch({ "/api/report?": { status: 200, body: REPORT } });
-  w = win("", { apexLastOrder: SID });
+  w = win("", { apexLastOrder: SID + " " + Date.now() });
   R.init(page(["report-status", "report-root"]), w);
   await tick();
   assert.equal(calls[0].url, "https://api.example.test/api/report?order_id=" + SID);
+  for (const saved of ["<bad>", "<bad> " + Date.now(), SID]) {
+    mockFetch({ "/api/report?": { status: 200, body: REPORT } });
+    w = win("", { apexLastOrder: saved });
+    R.init(page(["report-status", "report-root"]), w);
+    await tick();
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("a shared computer doesn't keep the last buyer's report", async () => {
+  // once the report has loaded, the saved order is gone: report.html alone opens nothing
   mockFetch({ "/api/report?": { status: 200, body: REPORT } });
-  w = win("", { apexLastOrder: "<bad>" });
+  let w = win("", { apexLastOrder: SID + " " + Date.now() });
+  R.init(page(["report-status", "report-root"]), w);
+  await tick();
+  assert.equal(w.localStorage.map.size, 0);
+  // while it's still being built it stays, so a reload works
+  mockFetch({ "/api/report?": { status: 503, body: { ok: false, error: "still being built" } } });
+  w = win("", { apexLastOrder: SID + " " + Date.now() });
+  R.init(page(["report-status", "report-root"]), w);
+  await tick();
+  assert.equal(w.localStorage.map.size, 1);
+  // and a checkout that was never finished is forgotten after a day
+  mockFetch({ "/api/report?": { status: 200, body: REPORT } });
+  w = win("", { apexLastOrder: SID + " " + (Date.now() - 25 * 3600 * 1000) });
   R.init(page(["report-status", "report-root"]), w);
   await tick();
   assert.equal(calls.length, 0);
+  assert.equal(w.localStorage.map.size, 0);
+});
+
+test("index: when nothing is on sale, no page offers to sell it", async () => {
+  const off = { ok: true, plans: ["checkup", "pro", "monitor"].map((id) => ({ id, label: id, cents: 2900, kind: "one_time", available: false })) };
+  mockFetch({ "/health": { status: 200, body: {} }, "/api/plans": { status: 200, body: off }, "/api/check": { status: 200, body: { ok: true, site: "example.com", score: 70, grade: "C", top: [{ title: "Slow", severity: "HIGH" }] } } });
+  const n = pricingNodes(), d = pricingPage(n);
+  A.init(d, win(""));
+  await tick();
+  assert.equal(d.getElementById("pay-unavailable").hidden, false);
+  assert.equal(n.checkup.btn.disabled, true);
+  assert.equal(n.checkup.note.hidden, true, "one message, not one per plan");
+  d.getElementById("site-url").value = "example.com";
+  d.getElementById("check-form").submit();
+  await tick();
+  const res = d.getElementById("check-result");
+  assert.equal(res.hidden, false);
+  assert.equal(res.querySelector("[data-buy-checked]"), null);
+  assert.ok(!/You pay on Square/.test(res.textContent));
 });
 
 test("report page: 200 renders report, print button works", async () => {
@@ -300,21 +342,6 @@ test("report page: trouble always comes with a way to reach a person", async () 
     assert.ok(html.includes('href="mailto:help@apex.example"'), "status " + status);
     assert.equal(html.includes("Refund me automatically"), refundable === true, "refund button for " + status);
   }
-});
-
-test("find page: lists only same-site report links, as text", async () => {
-  const F = require("../find.js");
-  const d = page(["find-result"]);
-  const list = d.getElementById("find-result");
-  const n = F.renderMatches(d, list, { reports: [
-    { site: "<b>roof</b>.com", created: 1700000000, path: "report.html?order_id=" + SID },
-    { site: "evil", created: 1, path: "https://evil.example/report.html?order_id=" + SID },
-    { site: "evil3", created: 1, path: "report.html?order_id=" + SID + "&x=<b>" },
-    { site: "evil2", created: 1, path: "javascript:alert(1)" }] });
-  assert.equal(n, 1);
-  const html = serialize(list);
-  assert.ok(html.includes('href="report.html?order_id=' + SID + '"'));
-  assert.ok(!html.includes("evil") && !html.includes("javascript:") && !html.includes("<b>"));
 });
 
 test("report page: 422 refundable offers retry and automatic refund", async () => {
@@ -388,7 +415,7 @@ test("index: wakes server, enables Buy, runs the free check, buys the checked si
   const co = calls.find((c) => c.url.endsWith("/api/checkout"));
   assert.deepEqual(JSON.parse(co.body), { url: "example.com", plan: "checkup" });
   assert.deepEqual(w.location.assigned, ["https://sandbox.square.link/u/AbC123"]);
-  assert.equal(w.localStorage.map.get("apexLastOrder"), SID);
+  assert.equal(w.localStorage.map.get("apexLastOrder").split(" ")[0], SID);
 });
 
 test("index: price-box Buy needs a website and refuses a checkout URL that isn't Square's", async () => {
@@ -472,7 +499,6 @@ function pricingNodes() {
   n.renew = mk("span", { "data-plan-price": "monitor" }, "$19");
   n.monitor.card.appendChild(n.renew);
   n.ifNo = mk("p", { "data-if-no-plan": "monitor", hidden: "" });
-  n.ifEmails = mk("li", { "data-if-emails": "", hidden: "" });
   return n;
 }
 function pricingPage(n) {
@@ -480,7 +506,7 @@ function pricingPage(n) {
   form.appendChild(mk("input", { id: "buy-url" }));
   for (const id of ["checkup", "pro", "monitor"]) form.appendChild(n[id].card);
   return page(["check-form", "site-url", "check-btn", "check-status", "check-result", "buy-status", "pay-unavailable"],
-    [form, n.ifNo, n.ifEmails, mk("section", { id: "price" })]);
+    [form, n.ifNo, mk("section", { id: "price" })]);
 }
 
 test("money is shown as dollars from cents", () => {
@@ -575,14 +601,11 @@ test("index: plans request failing keeps monitor hidden and Pro off", async () =
   assert.equal(n.monitor.card.hidden, true);
   assert.equal(n.pro.btn.disabled, true);
   assert.equal(n.checkup.btn.disabled, false);
-  assert.equal(n.ifEmails.hidden, true, "emails aren't mentioned unless APEX_EMAILS is on");
   mockFetch({ "/health": { status: 200, body: {} }, "/api/plans": { status: 404, body: { ok: false } } });
   const m = pricingNodes();
-  const w = win(""); w.APEX_CONFIG.emails = true;
-  A.init(pricingPage(m), w);
+  A.init(pricingPage(m), win(""));
   await tick();
   assert.equal(m.monitor.card.hidden, true);
-  assert.equal(m.ifEmails.hidden, false);
 });
 
 test("startCheckout refuses a malformed plan without a request", async () => {
@@ -632,13 +655,6 @@ test("report links to the order's dashboard", () => {
   const html = serialize(R.renderReport(doc, REPORT, cfg, SID));
   assert.ok(html.includes('href="dashboard.html?order_id=' + SID + '"'));
   assert.ok(!serialize(R.renderReport(doc, REPORT, cfg, "bad id")).includes("dashboard.html"));
-});
-
-test("find page also links each report's dashboard", () => {
-  const F = require("../find.js");
-  const d = page(["find-result"]);
-  F.renderMatches(d, d.getElementById("find-result"), { reports: [{ site: "roof.com", created: 1700000000, path: "report.html?order_id=" + SID }] });
-  assert.ok(serialize(d.getElementById("find-result")).includes('href="dashboard.html?order_id=' + SID + '"'));
 });
 
 // Real-shaped responses (copied from server.dashboard / server.admin_summary / monitor.diff), shared with contract.mjs.
@@ -937,7 +953,7 @@ test("find page: with emails on, the answer says the links were emailed and show
   const form = mk("form", { id: "find-form" });
   const email = mk("input", { id: "find-email" }); email.value = "owner@example.com";
   const site = mk("input", { id: "find-site" }); site.value = "roof.example";
-  const d = page(["find-status", "find-result"], [form, email, site, mk("button", { id: "find-btn" })]);
+  const d = page(["find-status"], [form, email, site, mk("button", { id: "find-btn" })]);
   F2.init(d, win(""));
   form.submit();
   await tick();
@@ -947,14 +963,26 @@ test("find page: with emails on, the answer says the links were emailed and show
   assert.equal(st.textContent, F2.EMAILED_MESSAGE);
   assert.match(st.textContent, /We've emailed the links to that address if we found any/);
   assert.ok(!/error/.test(st.className), "not shown as an error");
-  assert.equal(d.getElementById("find-result").hidden, true);
   assert.equal(d.getElementById("find-btn").disabled, false);
-  // emails off: links in the response, as before
+  // a server that answered with links (an old one, or a wrong one) still can't get them onto the page
   mockFetch({ "/api/find": { status: 200, body: { ok: true, reports: [{ site: "roof.example", created: 1795731516, path: "report.html?order_id=" + SID }] } } });
   form.submit();
   await tick();
-  assert.match(st.textContent, /Found it/);
-  assert.ok(serialize(d.getElementById("find-result")).includes("dashboard.html?order_id=" + SID));
+  assert.ok(!serialize(d.body).includes(SID) && /error/.test(st.className));
+});
+
+test("find page: with emails off, it gives the support address and never a link", async () => {
+  mockFetch({ "/api/find": { status: 503, body: { ok: false, emails_off: true, error: "We can't email report links yet." } } });
+  const form = mk("form", { id: "find-form" });
+  const email = mk("input", { id: "find-email" }); email.value = "owner@example.com";
+  const site = mk("input", { id: "find-site" }); site.value = "roof.example";
+  const d = page(["find-status"], [form, email, site, mk("button", { id: "find-btn" })]);
+  const w = win(""); w.APEX_CONFIG = Object.assign({}, w.APEX_CONFIG, { supportEmail: "help@apex.example" });
+  F2.init(d, w);
+  form.submit();
+  await tick();
+  const html = serialize(d.getElementById("find-status"));
+  assert.ok(html.includes('href="mailto:help@apex.example"') && html.includes("the email address you paid with"));
 });
 
 test("renewal terms: printable block on the dashboard and report, only for monitoring", () => {

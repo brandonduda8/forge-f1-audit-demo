@@ -67,7 +67,8 @@ class FakePay:
             OID_REFUNDED: {"website": "https://gone.example/", "plan": "checkup", "refunded": True},
         }
         self.checkouts, self.cancels, self.summaries, self.refunds, self.events = [], [], [], [], []
-        self.state, self.ready, self.state_writes = {}, set(), []
+        self.state, self.ready, self.trouble, self.state_writes = {}, set(), set(), []
+        self.mark_fails = 0
         self.found, self.found_monitor = [], []
         self.cancel_fails = False
         self.sub = {"id": SUB, "status": "ACTIVE", "start_date": "2026-01-01",
@@ -82,13 +83,13 @@ class FakePay:
         if self.unavailable:
             raise square_api.SquareUnavailable("down")
         if oid not in self.orders:
-            raise square_api.PaymentError("We couldn't find a payment for this link.")
+            raise square_api.NotOurs("We couldn't find a payment for this link.")
         o = self.orders[oid]
         out = {"order_id": oid, "website": o["website"], "payment_id": "PAY" + oid[-10:], "amount": 2900,
                "created": o.get("created", JAN1 - 40 * DAY),
                "buyer_email": "buyer-" + oid[-3:].lower() + "@example.com",
                "refunded": o.get("refunded", False), "delivered": o.get("delivered", False), "order_version": 3,
-               "customer_id": "CUST1", "ready_mailed": oid in self.ready,
+               "customer_id": "CUST1", "ready_mailed": oid in self.ready, "trouble_mailed": oid in self.trouble,
                "monitor_state": self._state(oid)}
         if "plan" in o:
             out["plan"] = o["plan"]
@@ -116,8 +117,11 @@ class FakePay:
                                         "not_measured": list(not_measured)}
         return True
 
-    def mark_ready_mailed(self, paid):
-        self.ready.add(paid["order_id"])
+    def mark_mailed(self, paid, flag="ready"):
+        if self.mark_fails:
+            self.mark_fails -= 1
+            return False
+        (self.ready if flag == "ready" else self.trouble).add(paid["order_id"])
         return True
 
     def plan_info(self, plan_id):
@@ -189,7 +193,7 @@ class FakePay:
     def install(self, monkeypatch):
         for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "create_checkout", "public_plans",
                      "subscription_for_order", "cancel_subscription", "monitored_sites", "sales_summary",
-                     "verify_webhook", "event_kind", "set_monitor_state", "mark_ready_mailed", "plan_info",
+                     "verify_webhook", "event_kind", "set_monitor_state", "mark_mailed", "plan_info",
                      "refund", "find_orders", "find_monitor_orders"):
             monkeypatch.setattr(square_api, name, getattr(self, name), raising=False)
 
@@ -198,8 +202,11 @@ class FakePay:
 def _quick(monkeypatch):
     """No 2-second pauses between monitored sites in tests; fresh in-memory server marks."""
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
+    monkeypatch.setattr(server, "FIND_SLOT_S", 0)
+    mailer._alerted.clear()
     with server._lock:
-        for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses):
+        for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
+                  server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
     server.jobs.clear()
@@ -493,6 +500,8 @@ class FakeSMTP:
         self.ctx, self.offer = ctx, offer_starttls
         self.messages, self.commands, self.auth = [], [], []
         self.tls_seen = False
+        self.login_ok = self.sender_ok = self.rcpt_ok = self.data_ok = True
+        self.refuses, self.dead, self.drip, self.mute_after_data, self.odd_bye = (), (), False, False, False
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(5)
@@ -522,6 +531,9 @@ class FakeSMTP:
                     return
                 cmd = line.decode("utf-8", "replace").rstrip("\r\n")
                 up = cmd.upper()
+                while self.drip:                       # an answer that never ends
+                    state["conn"].sendall(b"250-still thinking\r\n")
+                    time.sleep(0.05)
                 self.commands.append(cmd if not up.startswith("AUTH") else "AUTH ***")
                 if up.startswith("EHLO") or up.startswith("HELO"):
                     lines = ["fake.smtp"]
@@ -539,13 +551,13 @@ class FakeSMTP:
                     f = state["conn"].makefile("rb")
                 elif up.startswith("AUTH PLAIN"):
                     self.auth.append(base64.b64decode(cmd.split()[2]).split(b"\0"))
-                    w("235 ok")
+                    w("235 ok" if self.login_ok else "535 no")
                 elif up.startswith("MAIL FROM:"):
                     mail = {"from": cmd[10:], "rcpt": [], "tls": state["tls"]}
-                    w("250 ok")
+                    w("250 ok" if self.sender_ok else "550 sender not verified")
                 elif up.startswith("RCPT TO:"):
                     mail["rcpt"].append(cmd[8:])
-                    w("250 ok")
+                    w("250 ok" if self.rcpt_ok and not any(d in cmd for d in self.dead) else "550 no such mailbox")
                 elif up == "DATA":
                     w("354 end with .")
                     data = b""
@@ -554,11 +566,18 @@ class FakeSMTP:
                         if not chunk:
                             return
                         data += chunk
+                    if not self.data_ok or any(w0.encode() in data for w0 in self.refuses):
+                        w("554 account suspended")
+                        continue
                     mail["data"] = data[:-5].decode()
                     self.messages.append(mail)
+                    if self.mute_after_data:
+                        return
                     w("250 queued")
+                elif up == "RSET":
+                    w("250 ok")
                 elif up == "QUIT":
-                    w("221 bye")
+                    w("250 as you wish" if self.odd_bye else "221 bye")
                     return
                 else:
                     w("502 no")
@@ -620,6 +639,31 @@ def test_mailer_sends_over_starttls_with_login(monkeypatch, tls_pair, capsys):
     assert ORIGIN + "/report.html?order_id=" + OID_PRO in data
     assert ORIGIN + "/dashboard.html?order_id=" + OID_PRO in data
     assert capsys.readouterr().err == ""
+
+
+def test_the_certificate_is_checked_against_the_mail_servers_name(monkeypatch, tls_pair):
+    """The certificate says 127.0.0.1; "localhost" reaches the same server but isn't on it."""
+    server_ctx, cafile = tls_pair
+    smtp, names = FakeSMTP(server_ctx), []
+    smtp_env(monkeypatch, smtp.port, SMTP_HOST="localhost")
+
+    class Context(ssl.SSLContext):
+        def wrap_socket(self, sock, server_side=False, server_hostname=None, **k):
+            names.append(server_hostname)
+            return super().wrap_socket(sock, server_side=server_side, server_hostname=server_hostname, **k)
+
+    def ctx():
+        c = Context(ssl.PROTOCOL_TLS_CLIENT)
+        c.load_verify_locations(cafile)
+        return c
+    monkeypatch.setattr(mailer, "_tls_context", ctx)
+    try:
+        assert mailer.send("report_ready", "buyer@shop.example", order_id=OID_PRO, site="pro.example") is False
+        monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+        assert mailer.send("report_ready", "buyer@shop.example", order_id=OID_PRO, site="pro.example") is True
+    finally:
+        smtp.close()
+    assert names == ["localhost", "127.0.0.1"] and len(smtp.messages) == 1
 
 
 def test_mailer_refuses_without_starttls(monkeypatch, capsys):
@@ -1140,7 +1184,7 @@ def test_report_ready_from_page_load_when_prewarm_was_busy_and_once_across_a_wip
     monkeypatch.setattr(server, "run_checkup", run)
     assert hook(api["base"], {"type": "payment.updated", "order_id": OID_MON})[0] == 200
     time.sleep(0.5)
-    assert capture_mail == []                                                   # prewarm got "busy"
+    assert capture_mail == []                                                   # prewarm got "busy", tries again in 2 min
     busy["on"] = False
     assert call(api["base"], "/api/report?order_id=" + OID_MON)[0] == 200       # the buyer's own page load
     assert wait_for(lambda: len(capture_mail) == 1)
@@ -1246,13 +1290,552 @@ def test_find_emails_the_links_when_mail_is_on(api, capture_mail):
     assert call(api["base"], "/api/find", {"email": "not an email", "website": "shop.example"})[0] == 400
 
 
-def test_find_returns_links_when_mail_is_off(api, monkeypatch):
+def test_find_never_shows_links_even_when_mail_is_off(api, monkeypatch):
+    """Knowing a buyer's email and website is not proof of being that buyer."""
     monkeypatch.delenv("MAIL_BACKEND", raising=False)
     api["fake"].found = [{"email": "buyer@shop.example", "order_id": OID_CHECKUP,
                           "website": "https://shop.example/", "created": JAN1}]
-    code, _, body = call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "shop.example"})
-    assert code == 200 and body["reports"][0]["path"] == "report.html?order_id=" + OID_CHECKUP
-    assert call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "x.example"})[0] == 404
+    asked = []
+    monkeypatch.setattr(square_api, "find_orders", lambda email: asked.append(email) or api["fake"].find_orders(email))
+    hit = call(api["base"], "/api/find", {"email": "buyer@shop.example", "website": "shop.example"})
+    assert hit[0] == 503 and hit[2] == {"ok": False, "emails_off": True, "error": server.EMAILS_OFF_MSG}
+    # a miss gets the very same answer, so it doesn't even say whether someone is a customer
+    for email, site in (("buyer@shop.example", "x.example"), ("nobody@shop.example", "shop.example")):
+        miss = call(api["base"], "/api/find", {"email": email, "website": site})
+        assert (miss[0], miss[2]) == (hit[0], hit[2])
+    assert asked == []
+
+
+@pytest.mark.parametrize("mail", ["off", "on"])
+def test_no_endpoint_gives_an_order_reference_for_an_email(api, monkeypatch, capture_mail, mail):
+    if mail == "off":
+        monkeypatch.delenv("MAIL_BACKEND", raising=False)
+    api["fake"].found = [{"email": "buyer@shop.example", "order_id": OID_CHECKUP,
+                          "website": "https://shop.example/", "created": JAN1}]
+    who = {"email": "buyer@shop.example", "website": "shop.example", "url": "https://shop.example/"}
+    for path in ("/api/find", "/api/check", "/api/cancel", "/api/refund"):
+        assert OID_CHECKUP not in json.dumps(call(api["base"], path, who)[2])
+    for path in ("/api/report", "/api/report.pdf", "/api/dashboard"):
+        assert OID_CHECKUP not in json.dumps(call(api["base"], path + "?email=buyer@shop.example&website=shop.example")[2])
+
+
+@pytest.fixture
+def smtp(monkeypatch, tls_pair):
+    """A mail server that takes our mail, until a test tells it not to."""
+    server_ctx, cafile = tls_pair
+    f = FakeSMTP(server_ctx)
+    smtp_env(monkeypatch, f.port)
+    monkeypatch.setattr(mailer, "_tls_context", lambda: ssl.create_default_context(cafile=cafile))
+    yield f
+    f.close()
+
+
+@pytest.fixture
+def real_money(monkeypatch):
+    monkeypatch.setenv("SQUARE_ENV", "production")
+    monkeypatch.setenv("SQUARE_WEBHOOK_SIGNATURE_KEY", "k" * 22)
+    monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
+    monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
+    monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+
+
+def on_sale(api):
+    """(plans the site offers, status of a checkout attempt)"""
+    server._hits.clear()
+    plans = call(api["base"], "/api/plans")[2]["plans"]
+    code = call(api["base"], "/api/checkout", {"url": "shop.example"})[0]
+    return [p["id"] for p in plans if p["available"]], code
+
+
+def forget_answer():
+    """As if the last answer from the mail server had just run out."""
+    with mailer._health_lock:
+        mailer._health["until"] = 0
+
+
+ALL_PLANS = ["checkup", "pro", "monitor"]
+
+
+def test_real_sales_wait_until_the_report_can_be_emailed(api, monkeypatch, capsys, real_money):
+    """With real money, a buyer who closes the tab must be able to get the report back."""
+    monkeypatch.delenv("MAIL_BACKEND", raising=False)
+    assert on_sale(api) == ([], 503) and api["fake"].checkouts == []
+    server.check_startup()
+    assert "checkout stays off" in capsys.readouterr().err
+    # practice mode sells without email, so the first test purchase needs less setup
+    monkeypatch.setenv("SQUARE_ENV", "sandbox")
+    assert on_sale(api) == (["checkup", "pro"], 200)
+
+
+def test_real_sales_start_when_the_mail_server_lets_us_in(api, smtp, real_money):
+    assert on_sale(api) == (ALL_PLANS, 200)
+    assert smtp.messages == []                                    # the check itself emails nobody
+
+
+@pytest.mark.parametrize("fault", ["login", "sender", "port blocked", "no reply"])
+def test_no_real_sale_while_mail_is_switched_on_but_does_not_work(api, smtp, real_money, monkeypatch, fault, capsys):
+    """Filled-in settings prove nothing: Render's free servers block the usual mail port."""
+    silent = None
+    if fault == "login":
+        smtp.login_ok = False
+    elif fault == "sender":
+        smtp.sender_ok = False
+    elif fault == "port blocked":
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            monkeypatch.setenv("SMTP_PORT", str(free.getsockname()[1]))       # nobody listens there any more
+    else:
+        silent = socket.create_server(("127.0.0.1", 0))           # takes the call, says nothing (a firewall)
+        monkeypatch.setenv("SMTP_PORT", str(silent.getsockname()[1]))
+        monkeypatch.setattr(mailer, "CHECK_LIMIT_S", 0.5)
+    assert mailer.enabled() and on_sale(api) == ([], 503)
+    assert "mail is not working" in capsys.readouterr().err and mailer.why_not()
+    # and a lost link can't be promised to anyone, customer or not
+    api["fake"].found = [{"email": "buyer@shop.example", "order_id": OID_PRO, "website": "https://shop.example/"}]
+    answers = [call(api["base"], "/api/find", {"email": e, "website": "shop.example"})[::2]
+               for e in ("buyer@shop.example", "nobody@shop.example")]
+    assert answers[0] == answers[1] == (503, {"ok": False, "emails_off": True, "error": server.EMAILS_OFF_MSG})
+    if silent:
+        silent.close()
+
+
+def test_sales_stop_when_mail_breaks_and_start_again_when_it_is_back(api, smtp, real_money):
+    assert on_sale(api)[1] == 200
+    smtp.login_ok = False                                         # e.g. the mail password was changed
+    assert mailer.send("report_ready", "b@shop.example", order_id=OID_PRO, site="pro.example") is False
+    assert on_sale(api) == ([], 503)                              # at once, not at the next check
+    smtp.login_ok = True
+    assert on_sale(api)[1] == 503                                 # asked a moment ago
+    forget_answer()
+    assert wait_for(lambda: on_sale(api)[1] == 200)
+
+
+def test_a_stale_good_answer_is_checked_again_in_the_background(api, smtp, real_money):
+    assert on_sale(api)[1] == 200
+    smtp.login_ok = False
+    forget_answer()
+    assert wait_for(lambda: on_sale(api)[1] == 503)
+
+
+def owner_mail(smtp):
+    return [m for m in smtp.messages if "owner@apex.example" in m["rcpt"][0]]
+
+
+def refuse(smtp, *words, all_of_them=False):
+    smtp.refuses = words
+    smtp.data_ok = not all_of_them
+
+
+def ready_mail(to="b@shop.example", site="pro.example"):
+    return mailer.send("report_ready", to, order_id=OID_PRO, site=site)
+
+
+def settled():
+    return wait_for(lambda: not mailer._health["testing"])
+
+
+def test_one_refused_email_does_not_close_the_shop(api, smtp, real_money):
+    """A dead address, or one website name that a mail filter dislikes, is that buyer's problem."""
+    assert on_sale(api)[1] == 200
+    smtp.dead = ("gone@shop.example",)
+    assert ready_mail("gone@shop.example") is False and ready_mail("not an address") is False
+    assert settled() and on_sale(api)[1] == 200
+    assert len(owner_mail(smtp)) == 1                             # that is how we know
+    refuse(smtp, "casino.example")
+    for _ in range(10):
+        assert ready_mail(site="casino.example") is False
+        assert settled() and on_sale(api)[1] == 200
+    assert len(owner_mail(smtp)) == 1                             # and he isn't mailed again for each one
+    assert ready_mail() is True
+
+
+@pytest.mark.parametrize("fault", ["every message", "every recipient"])
+def test_sales_stop_when_every_email_is_refused_and_stay_stopped(api, smtp, real_money, monkeypatch, fault):
+    """Signing in still works, so only an email that goes through can open the shop again."""
+    assert on_sale(api)[1] == 200
+    if fault == "every message":
+        smtp.data_ok = False
+    else:
+        smtp.rcpt_ok = False
+    assert ready_mail() is False
+    assert wait_for(lambda: on_sale(api)[1] == 503)
+    for _ in range(3):
+        forget_answer()
+        on_sale(api)
+        time.sleep(0.3)
+        assert on_sale(api)[1] == 503
+    smtp.data_ok = smtp.rcpt_ok = True
+    forget_answer()
+    assert wait_for(lambda: on_sale(api)[1] == 200) and len(owner_mail(smtp)) == 1
+
+
+def test_a_mail_server_that_drips_forever_is_cut_off(api, smtp, real_money, monkeypatch):
+    assert on_sale(api)[1] == 200
+    monkeypatch.setattr(mailer, "CHECK_LIMIT_S", 0.6)
+    monkeypatch.setattr(mailer, "SEND_LIMIT_S", 0.6)
+    smtp.drip = True
+    t0 = time.time()
+    assert ready_mail() is False and time.time() - t0 < 3
+    forget_answer()
+    assert wait_for(lambda: on_sale(api)[1] == 503, 5)
+    # nor does it keep the first visitors of a new server waiting
+    with mailer._health_lock:
+        mailer._health["for"] = None
+    t0, got = time.time(), []
+    ts = [threading.Thread(target=lambda: got.append(mailer.works())) for _ in range(20)]
+    [t.start() for t in ts], [t.join(10) for t in ts]
+    assert got == [False] * 20 and time.time() - t0 < 5
+
+
+def test_many_visitors_cause_one_mail_check(smtp):
+    smtp.commands.clear()
+    ts = [threading.Thread(target=mailer.works) for _ in range(12)]
+    [t.start() for t in ts], [t.join(10) for t in ts]
+    assert smtp.commands.count("STARTTLS") == 1 and mailer.works()
+
+
+@pytest.mark.parametrize("missing", ["SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL", "ALERT_EMAIL"])
+def test_no_real_sale_without_payment_notices_or_an_owner_to_alert(api, smtp, real_money, monkeypatch, missing, capsys):
+    """Without them, a buyer who closes the tab right after paying gets no report and no email."""
+    monkeypatch.delenv(missing)
+    assert on_sale(api) == ([], 503)
+    server.check_startup()
+    assert "nothing is on sale" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- the emails a buyer must not miss
+
+def quick_retries(monkeypatch):
+    monkeypatch.setattr(server, "PREWARM_DELAYS", (0.05, 0.05, 0.05, 0.05, 0.05))
+    monkeypatch.setattr(server, "READY_RETRIES", (0.05,) * 40)
+
+
+def paid(api, oid=OID_PRO):
+    assert hook(api["base"], {"type": "payment.updated", "order_id": oid})[0] == 200
+
+
+def subjects(box):
+    return [m["Subject"] for m in box]
+
+
+def test_ready_email_goes_out_after_a_mail_outage(api, smtp, monkeypatch, capsys):
+    quick_retries(monkeypatch)
+    monkeypatch.setattr(mailer, "BROKEN_S", 0.05)
+    smtp.login_ok = False
+    paid(api)
+    assert wait_for(lambda: server._built(OID_PRO))
+    time.sleep(0.4)
+    assert smtp.messages == []
+    smtp.login_ok = True
+    assert wait_for(lambda: smtp.messages)
+    time.sleep(0.4)
+    assert len(smtp.messages) == 1 and OID_PRO in api["fake"].ready
+    err = capsys.readouterr().err
+    assert OID_PRO not in err and "@" not in err and "pro.example" not in err
+
+
+def test_reopening_a_report_sends_the_email_that_never_went_out(api, capture_mail, monkeypatch):
+    monkeypatch.setattr(server, "READY_RETRIES", (0.05, 0.05))
+    real = mailer.send
+    monkeypatch.setattr(mailer, "send", lambda *a, **k: False)
+    assert call(api["base"], "/api/report?order_id=" + OID_PRO)[0] == 200
+    time.sleep(0.5)                                               # every retry is used up
+    monkeypatch.setattr(mailer, "send", real)
+    assert capture_mail == []
+    for _ in range(3):
+        assert call(api["base"], "/api/report?order_id=" + OID_PRO)[0] == 200
+    assert wait_for(lambda: capture_mail)
+    time.sleep(0.3)
+    assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
+
+
+def cannot_check(api, monkeypatch, answer=None):
+    """Every check fails; returns the switch and the list of tries."""
+    state = {"down": True, "tries": []}
+
+    def run(mode, url, pool=None):
+        state["tries"].append(mode)
+        if state["down"]:
+            return dict(answer or {"ok": False, "fatal": True, "error": "We couldn't load that website."})
+        return result(site=url.split("//")[1].strip("/"))
+    monkeypatch.setattr(server, "run_checkup", run)
+    return state
+
+
+@pytest.mark.parametrize("answer", [None, {"ok": False, "error": "The check failed unexpectedly."}])
+def test_a_buyer_who_left_hears_from_us_when_the_check_fails(api, capture_mail, monkeypatch, answer):
+    quick_retries(monkeypatch)
+    state = cannot_check(api, monkeypatch, answer)
+    paid(api)
+    paid(api)                                                     # Square sends several notices per payment
+    assert wait_for(lambda: capture_mail)
+    time.sleep(0.4)
+    assert subjects(capture_mail) == ["We couldn't finish the check of pro.example yet"] and state["tries"] == ["pro"] * 3
+    m = capture_mail[0]
+    assert m["To"] == "buyer-ppp@example.com" and ORIGIN + "/report.html?order_id=" + OID_PRO in m.get_content()
+    paid(api)
+    time.sleep(0.4)
+    assert len(capture_mail) == 1                                 # once is enough
+    # they open the link once the site is back: the report, and the usual email
+    state["down"] = False
+    assert call(api["base"], "/api/report?order_id=" + OID_PRO)[0] == 200
+    assert wait_for(lambda: len(capture_mail) == 2)
+    assert subjects(capture_mail)[1] == "Your website checkup for pro.example is ready"
+
+
+def test_a_site_that_is_back_on_the_second_try_gives_the_normal_email(api, capture_mail, monkeypatch):
+    quick_retries(monkeypatch)
+    monkeypatch.setattr(server, "PREWARM_DELAYS", (0.3, 0.3))
+    state = cannot_check(api, monkeypatch)
+    paid(api)
+    assert wait_for(lambda: state["tries"])
+    state["down"] = False
+    assert wait_for(lambda: capture_mail)
+    assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
+
+
+def test_no_trouble_email_after_a_refund(api, capture_mail, monkeypatch):
+    quick_retries(monkeypatch)
+    monkeypatch.setattr(server, "PREWARM_DELAYS", (0.3, 0.3))
+    state = cannot_check(api, monkeypatch)
+    paid(api)
+    assert wait_for(lambda: state["tries"])
+    api["fake"].orders[OID_PRO]["refunded"] = True
+    time.sleep(1.2)
+    assert capture_mail == []
+
+
+def test_we_keep_trying_while_square_is_down_after_a_sale(api, capture_mail, monkeypatch):
+    quick_retries(monkeypatch)
+    monkeypatch.setattr(server, "PREWARM_DELAYS", (0.1,) * 12)
+    api["fake"].unavailable = True
+    paid(api)
+    time.sleep(0.7)                                               # more than three tries
+    api["fake"].unavailable = False
+    assert wait_for(lambda: capture_mail)
+    assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
+
+
+def test_we_keep_trying_while_the_checker_is_busy_and_say_nothing_untrue(api, capture_mail, monkeypatch):
+    """We never got to their website, so "we tried to check it" waits until nothing else is left to do."""
+    quick_retries(monkeypatch)
+    state = cannot_check(api, monkeypatch, server.BUSY)
+    monkeypatch.setattr(server, "PREWARM_DELAYS", (0.05,) * 5 + (0.6,))
+    paid(api)
+    assert wait_for(lambda: len(state["tries"]) == 6) and capture_mail == []       # and busy never uses up the tries
+    state["down"] = False
+    assert wait_for(lambda: capture_mail)
+    assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
+    assert wait_for(lambda: not server._prewarming)
+
+
+def test_a_payment_that_shows_up_late_on_the_order_is_not_thrown_away(api, capture_mail, monkeypatch):
+    """Square's notice can arrive a moment before its own order shows the payment."""
+    quick_retries(monkeypatch)
+    real, asked = api["fake"].get_paid_order, []
+
+    def lagging(oid, now=None):
+        asked.append(oid)
+        if len(asked) < 3:
+            raise square_api.NotPaidYet("We couldn't find a completed payment for this link.")
+        return real(oid)
+    monkeypatch.setattr(square_api, "get_paid_order", lagging)
+    paid(api)
+    assert wait_for(lambda: capture_mail)
+    assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
+
+
+def test_no_ready_email_after_a_refund_made_during_the_check(api, capture_mail, monkeypatch):
+    def run(mode, url, pool=None):
+        api["fake"].orders[OID_PRO]["refunded"] = True            # in the Dashboard, meanwhile
+        return result(site="pro.example")
+    monkeypatch.setattr(server, "run_checkup", run)
+    paid(api)
+    assert wait_for(lambda: not server._prewarming)
+    time.sleep(0.3)
+    assert capture_mail == []
+
+
+@pytest.mark.parametrize("field", ["refund_started", "ready_mailed", "trouble_mailed", "delivered"])
+def test_no_email_that_does_not_fit_the_order_any_more(api, capture_mail, monkeypatch, field):
+    real = api["fake"].get_paid_order
+    monkeypatch.setattr(square_api, "get_paid_order", lambda oid, now=None: dict(real(oid), **{field: True}))
+    assert server.send_check_trouble(OID_PRO) is True
+    if field in ("refund_started", "ready_mailed"):
+        assert server.send_report_ready(OID_PRO) is False
+    assert capture_mail == []
+
+
+def test_no_trouble_email_once_the_report_is_built(api, capture_mail):
+    server._cache_put(server._finished, OID_PRO, {"at": time.time(), "result": result()})
+    assert server.send_check_trouble(OID_PRO) is True and capture_mail == []
+
+
+def test_the_note_that_a_buyer_was_mailed_is_tried_again(api, capture_mail, monkeypatch):
+    """After a restart with a wiped disk it is all that stops a second email."""
+    monkeypatch.setattr(server, "MARK_RETRIES", (0.05,) * 5)
+    api["fake"].mark_fails = 3
+    paid(api)
+    assert wait_for(lambda: OID_PRO in api["fake"].ready) and len(capture_mail) == 1
+
+
+def test_an_email_that_was_accepted_is_not_sent_again(api, smtp, monkeypatch):
+    quick_retries(monkeypatch)
+    smtp.odd_bye = True                                           # a goodbye that doesn't follow the rules
+    paid(api)
+    assert wait_for(lambda: OID_PRO in api["fake"].ready)
+    time.sleep(0.3)
+    assert len(smtp.messages) == 1 and mailer.works()
+
+
+def test_an_email_whose_answer_got_lost_is_sent_twice_at_most(api, smtp, monkeypatch):
+    quick_retries(monkeypatch)
+    smtp.mute_after_data = True
+    paid(api)
+    assert wait_for(lambda: OID_PRO in api["fake"].ready)
+    time.sleep(0.4)
+    assert len(smtp.messages) == 2
+
+
+def test_a_hanging_mail_server_does_not_hold_up_money(api, smtp, monkeypatch):
+    monkeypatch.setattr(mailer, "SEND_LIMIT_S", 3)
+    assert mailer.works()
+    smtp.drip = True
+    done = []
+    server.jobs.later("mail-job", lambda: ready_mail() is not False, [0], lane="mail")
+    time.sleep(0.2)
+    server.jobs.later("money-job", lambda: done.append(1), [0])
+    assert wait_for(lambda: done, 1.5)
+
+
+def test_no_threads_left_does_not_lose_the_order(api, capture_mail, monkeypatch):
+    real = server._start_round
+    monkeypatch.setattr(server.threading.Thread, "start", lambda self: (_ for _ in ()).throw(RuntimeError("can't start")))
+    with pytest.raises(RuntimeError):
+        server.start_prewarm(OID_PRO)
+    monkeypatch.undo()
+    assert server._start_round is real and OID_PRO not in server._prewarming
+
+
+# ---------------------------------------------------------------- find my report: limits
+
+def find(api, email="buyer@shop.example", website="shop.example"):
+    code, _, body = call(api["base"], "/api/find", {"email": email, "website": website})
+    return code, body
+
+
+def bought(api, *sites, email="buyer@shop.example"):
+    api["fake"].found = [{"email": email, "order_id": "ORDFIND%013d" % n, "website": "https://%s/" % w, "created": JAN1 + n}
+                         for n, w in enumerate(sites)]
+
+
+def test_a_stranger_cannot_use_up_a_buyers_lookups(api, capture_mail, monkeypatch):
+    monkeypatch.setitem(server.LIMITS, "find-ip", (1000, 3600))
+    bought(api, "shop.example")
+    for n in range(20):
+        assert find(api, website="guess%d.example" % n)[0] == 200
+    assert find(api)[0] == 200
+    assert wait_for(lambda: len(capture_mail) == 1)
+
+
+def test_find_limits_hold(api, capture_mail, monkeypatch):
+    monkeypatch.setitem(server.LIMITS, "find-ip", (1000, 3600))
+    sites = ["s%d.example" % n for n in range(8)]
+    bought(api, *sites)
+    codes = [find(api, website=sites[0])[0] for _ in range(6)]
+    assert codes == [200] * 5 + [429]                             # 5 lookups an hour for one address and site
+    server._find_queue.join()
+    assert len(capture_mail) == 2                                 # of which 2 send an email
+    for w in sites[1:]:
+        assert find(api, website=w)[0] == 200
+    server._find_queue.join()
+    assert len(capture_mail) == 6                                 # and 6 a day for one address
+    monkeypatch.setitem(server.LIMITS, "find-mail-all", (6, 86400))
+    bought(api, "third.example", email="third@shop.example")
+    assert find(api, "third@shop.example", "third.example")[0] == 200
+    server._find_queue.join()
+    assert len(capture_mail) == 6                                 # and a daily total
+
+
+def test_the_find_queue_moves_at_the_same_pace_for_customers_and_others(api, capture_mail, monkeypatch):
+    monkeypatch.setitem(server.LIMITS, "find-ip", (1000, 3600))
+    monkeypatch.setattr(server, "FIND_SLOT_S", 0.4)
+    bought(api, "shop.example")
+    took = []
+    for who in ("nobody@shop.example", "buyer@shop.example"):
+        t0 = time.time()
+        assert find(api, who)[0] == 200
+        server._find_queue.join()
+        took.append(time.time() - t0)
+    assert len(capture_mail) == 1 and abs(took[0] - took[1]) < 0.1 and min(took) >= 0.4
+
+
+def test_find_ip_limit(api, capture_mail):
+    codes = [find(api, "a%d@shop.example" % n)[0] for n in range(11)]
+    assert codes == [200] * 10 + [429]
+
+
+def test_a_failed_send_does_not_count_against_the_buyer(api, capture_mail, monkeypatch):
+    bought(api, "shop.example")
+    real = mailer.send
+    monkeypatch.setattr(mailer, "send", lambda *a, **k: False)
+    for _ in range(3):
+        assert find(api)[0] == 200
+    server._find_queue.join()
+    monkeypatch.setattr(mailer, "send", real)
+    assert find(api)[0] == 200
+    assert wait_for(lambda: len(capture_mail) == 1)
+
+
+def test_find_answers_at_once_and_bounds_the_work_while_square_hangs(api, capture_mail, monkeypatch):
+    monkeypatch.setitem(server.LIMITS, "find-ip", (1000, 3600))
+    monkeypatch.setattr(server, "_find_queue", server.queue.Queue(maxsize=5))
+    monkeypatch.setattr(server, "_find_thread", None)
+    go, working = threading.Event(), []
+
+    def slow(email):
+        working.append(email)
+        go.wait(20)
+        return []
+    monkeypatch.setattr(square_api, "find_orders", slow)
+    before, t0 = threading.active_count(), time.time()
+    first = find(api, "a0@shop.example")
+    assert wait_for(lambda: working)
+    codes = [find(api, "a%d@shop.example" % n)[0] for n in range(1, 40)]
+    try:
+        assert first[0] == 200 and time.time() - t0 < 5
+        assert codes == [200] * 5 + [503] * 34 and len(working) == 1
+        assert threading.active_count() - before <= 4
+        # a full list says the same to everyone
+        bought(api, "shop.example")
+        assert find(api) == find(api, "nobody@shop.example")
+    finally:
+        go.set()
+        server._find_queue.join()
+
+
+def test_a_real_send_leaves_no_address_or_order_in_the_logs(api, smtp, capsys):
+    bought(api, "shop.example")
+    assert find(api)[0] == 200
+    assert wait_for(lambda: smtp.messages)
+    smtp.data_ok = False
+    assert find(api)[0] == 200
+    server._find_queue.join()
+    err = capsys.readouterr().err
+    assert "mail find_links not sent" in err
+    assert "ORDFIND" not in err and "buyer" not in err and "shop.example" not in err and "smtp-secret" not in err
+
+
+def test_a_malformed_request_line_puts_nothing_private_in_the_logs(api, capsys):
+    host, port = api["base"].split("//")[1].split(":")
+    for raw in (b"GET /api/report?order_id=" + OID_PRO.encode() + b" X HTTP/9.x\r\n\r\n",
+                b"GET /api/report?order_id=" + OID_PRO.encode() + b" EXTRA HTTP/1.1\r\n\r\n",
+                b"buyer@shop.example " + OID_PRO.encode() + b"\r\n\r\n"):
+        with socket.create_connection((host, int(port)), timeout=5) as s:
+            s.sendall(raw)
+            s.recv(2000)
+    time.sleep(0.2)
+    err = capsys.readouterr().err
+    assert OID_PRO not in err and "buyer@" not in err
 
 
 def test_store_deletes_one_time_scans_after_30_days(db):

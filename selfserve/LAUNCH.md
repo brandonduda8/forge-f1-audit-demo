@@ -29,7 +29,7 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
    variation id it prints into Render as `SQUARE_MONITOR_PLAN_VARIATION_ID`. The plan charges
    `MONITOR_PRICE_CENTS` ($29) every month, and `doctor` checks it matches Render. Square's subscription checkout
    documents one price per plan, so keep `MONITOR_FIRST_CENTS` equal to it unless a sandbox test shows an
-   intro price works. The monitoring plan appears on the site only after this and after step 5's emails are on.
+   intro price works. The monitoring plan appears on the site only after this and after step 5's emails work.
 3. Add the webhook subscription (five events) and put its signature key and URL into Render.
 
 ## 4. Test it yourself in the sandbox (about 15 min)
@@ -40,12 +40,25 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
 5. Monthly Monitoring only partly works in Square's sandbox (Square's own staff say so). If it won't complete,
    test it in step 6 with real money and refund yourself. Don't sell it until that real test has passed.
 
-## 5. Buyer emails and the monthly re-check (needed only to sell Monthly Monitoring)
-The Checkup and Pro sell without this. Monthly Monitoring stays hidden until emails are on, because buyers need
-a copy of the renewal terms and a way to get their cancel link back.
-- **Emails** (report ready, monthly check, and "find my report" links): set `MAIL_BACKEND=smtp` and the `SMTP_*`
-  and `MAIL_FROM` values (a free Gmail with an app password works), then set the site's `APEX_EMAILS=on`.
-  Only buyers get them, and each has a link to manage or cancel.
+## 5. Buyer emails (needed before any real sale) and the monthly re-check
+With real Square money, checkout stays off until buyer emails really work **and** the webhook from step 3 is set up:
+that is what brings the report to a buyer who closes the tab. The server signs in to your mail provider to check, and
+if mail breaks later, buying switches itself off until it's back. When the provider refuses an email, the server sends
+a short test email to `ALERT_EMAIL` to find out whether it was that one email or all of them. A report link is as private as the report, so a lost
+one is only ever sent to the inbox that paid. In the sandbox you can buy without emails, except Monthly Monitoring.
+- **Emails** (report ready, "we couldn't check your site", monthly check, and "find my report" links). Render's free
+  servers can't use the usual mail ports (25, 465, 587), so Gmail doesn't work from there. Pick a provider that also
+  takes mail on port **2525**. Brevo does, and its free plan was 300 emails a day when this was written:
+  1. Sign up at brevo.com and verify the address you want to send from.
+  2. In its SMTP settings, make an **SMTP key** (not an API key).
+  3. In Render, on the API: `MAIL_BACKEND=smtp`, `SMTP_HOST=smtp-relay.brevo.com`, `SMTP_PORT=2525`, `SMTP_USER` (the
+     login shown there), `SMTP_PASSWORD` (the key), `MAIL_FROM` (the address you verified), `MAIL_REPLY_TO` (an
+     inbox you read: buyers are told they can reply), and `ALERT_EMAIL` (your own inbox, for trouble).
+  4. Look at the API's log in Render. If it says "mail is not working", the word in brackets says why
+     (`SMTPAuthenticationError` is a wrong login or key, `TimeoutError` a blocked port).
+  Only buyers get these emails, and each one is about their own purchase.
+- **If a buyer writes in about a lost link**, look the sale up in your Square Dashboard and send the link only to the
+  email address on that payment, never to the address that wrote in if it's a different one.
 - **Monthly re-check**: in GitHub → repo **Settings → Secrets and variables → Actions**, add `APEX_API_BASE` and
   `APEX_ADMIN_TOKEN` (the same owner password). The daily `apex-monitor` workflow then wakes the server and
   re-checks each monitored site once its last check is 25+ days old. Without the secrets it does nothing.

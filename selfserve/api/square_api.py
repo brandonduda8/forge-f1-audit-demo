@@ -13,7 +13,8 @@ Plans (PLANS below; prices come from env, never from the browser):
                      MONITOR_FIRST_CENTS, then MONITOR_PRICE_CENTS); Square's checkout documents only
                      one paid phase, so that option is unconfirmed (doctor warns).
   "monitor" is offered only when SQUARE_MONITOR_PLAN_VARIATION_ID is set (the server also
-  hides it unless buyer emails are on).
+  hides it unless buyer emails work, and with production Square sells nothing at all until
+  buyer emails and the webhook work: see server.can_sell).
 
 * create_checkout(website, redirect_url, plan): POST /v2/online-checkout/payment-links.
   One-time plans send an order WE price, with the website and plan on the order's
@@ -36,7 +37,7 @@ Plans (PLANS below; prices come from env, never from the browser):
   order, so we pair them by customer + payment time (see _pair) and pin the pair on
   the order's metadata once found. Ambiguous pairs are never guessed or pinned.
 * Durable state on the order's metadata (Square keeps it; our disk may be wiped):
-  apex_report_delivered (the order's outcome, see _outcome), apex_ready_mailed=1,
+  apex_report_delivered (the order's outcome, see _outcome), apex_ready_mailed (1, or "trouble"),
   apex_subscription_id, and apex_mon (the monthly monitoring state, <= 255 chars). Every
   write reads the order first, sends the whole metadata map back with the version it read,
   and starts over when someone else wrote in between (_update_meta). A payment-link order
@@ -119,12 +120,16 @@ class PaymentError(Exception):
     """No usable paid order for this link. Message is safe to show."""
 
 
-class PaymentPending(PaymentError):
+class NotOurs(PaymentError):
+    """This order isn't an Apex Forge purchase (a shop sale, a renewal invoice, a made-up id)."""
+
+
+class NotPaidYet(PaymentError):
+    """Our order, but Square doesn't show a finished payment on it (yet)."""
+
+
+class PaymentPending(NotPaidYet):
     """Paid by a method that takes days to clear (a bank transfer). Not usable yet."""
-
-
-class NoSubscription(Exception):
-    """Square answered, and no subscription can be tied to this order without guessing."""
 
 
 class SquareUnavailable(Exception):
@@ -176,6 +181,12 @@ def plan_info(plan_id):
     return {"id": plan_id, "label": p["label"], "cents": cents, "first_cents": first,
             "kind": p["kind"], "mode": p["mode"],
             "available": plan_id != "monitor" or bool(monitor_variation_id())}
+
+
+def webhook_ready():
+    """Square can tell us about payments: without that, a buyer who closes the tab right after
+    paying gets no report and no email."""
+    return bool(os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY") and os.environ.get("SQUARE_WEBHOOK_URL"))
 
 
 def public_plans():
@@ -449,13 +460,27 @@ def release_refund(paid):
     return what == "ok"
 
 
-def mark_ready_mailed(paid):
-    """Record on the order that the report-ready email went out (apex_ready_mailed=1).
+MAILED_KEY = "apex_ready_mailed"
 
-    Best effort, never raises. True when recorded."""
-    if not paid.get("ready_mailed") and _set_meta(paid.get("order_id"), {"apex_ready_mailed": "1"}):
-        paid["ready_mailed"] = True
-    return bool(paid.get("ready_mailed"))
+
+def mark_mailed(paid, flag="ready"):
+    """Record on the order which email the buyer got: "ready" (the report is ready) or "trouble"
+    (we couldn't check their website). "ready" replaces "trouble", never the other way round.
+    Never raises. False when it is worth trying again."""
+    want = {"ready": "1", "trouble": "trouble"}[flag]
+    if paid.get(flag + "_mailed"):
+        return True
+    try:
+        _update_meta(paid.get("order_id"), lambda meta: None if meta.get(MAILED_KEY) in (want, "1")
+                     else {MAILED_KEY: want})
+    except SquareUnavailable:
+        return False
+    paid[flag + "_mailed"] = True
+    return True
+
+
+def mark_ready_mailed(paid):
+    return mark_mailed(paid)
 
 
 # ---------------------------------------------------------------- monitoring state (apex_mon)
@@ -700,14 +725,14 @@ def get_paid_order(order_id, now=None):
     _, _, loc = _cfg()
     code, out = _request("GET", "/v2/orders/" + urllib.parse.quote(order_id))
     if code == 404:
-        raise PaymentError("We couldn't find a payment for this link.")
+        raise NotOurs("We couldn't find a payment for this link.")
     if code != 200:
         raise SquareUnavailable(f"Square answered {code}")
     order = out.get("order") or {}
     meta = order.get("metadata") or {}
     plan = _plan_of(meta)
     if order.get("location_id") != loc or meta.get("apex") != MARKER or not plan:
-        raise PaymentError("This payment reference is not for this site.")
+        raise NotOurs("This payment reference is not for this site.")
     outcome = _outcome(meta.get(OUTCOME_KEY))
     pending = []
     pay, via, found_sub = _paid_payment(order, pending), "checkout", None
@@ -724,7 +749,7 @@ def get_paid_order(order_id, now=None):
         raise PaymentPending("Your payment is still being processed. Bank transfers can take a few business days. "
                              "Keep this link: your report will be here once the payment has cleared.")
     if not pay:
-        raise PaymentError("We couldn't find a completed payment for this link.")
+        raise NotPaidYet("We couldn't find a completed payment for this link.")
     if not _amount_ok(pay, plan, meta):
         raise PaymentError("We couldn't find a completed payment for this link.")
     website = (meta.get("website") or "").strip()
@@ -733,18 +758,19 @@ def get_paid_order(order_id, now=None):
     amount = _money(pay.get("amount_money"))
     back = _refund_status(pay)
     created = _parse_time(pay.get("created_at"))
+    cust = pay.get("customer_id") or order.get("customer_id") or ""
     pinned = meta.get("apex_subscription_id") or ""
     if via == "invoice" and not pinned:
         if _set_meta(order_id, {"apex_subscription_id": found_sub["id"]}):
             pinned = found_sub["id"]
     paid = {"order_id": order_id, "website": website, "payment_id": pay.get("id"),
-            "amount": amount, "created": created, "buyer_email": pay.get("buyer_email_address") or "",
+            "amount": amount, "created": created, "buyer_email": _email_for(pay, cust),
             "refunded": back["full"], "refunded_cents": back["back"], "failed_refunds": back["failed"],
             **outcome, "plan": plan,
-            "customer_id": pay.get("customer_id") or order.get("customer_id") or "",
+            "customer_id": cust,
             "order_created": _parse_time(order.get("created_at")) or created,
             "pinned_subscription": pinned,
-            "ready_mailed": meta.get("apex_ready_mailed") == "1",
+            "ready_mailed": meta.get(MAILED_KEY) == "1", "trouble_mailed": meta.get(MAILED_KEY) == "trouble",
             "monitor_state": decode_monitor_state(meta.get(MON_KEY)),
             "paid_via": via}
     # a refund that was started and hasn't gone through never expires: they are still owed
@@ -1019,9 +1045,13 @@ def _pin(order, sub_id):
 
 
 def _email_for(pay, customer_id):
+    """The address on the payment, or when it has none, the one on Square's customer profile.
+    Can't tell because Square is down: raises, so nobody decides there is no address."""
     email = ((pay or {}).get("buyer_email_address") or "").strip()
     if not email and ORDER_RE.match(customer_id or ""):
         code, out = _request("GET", "/v2/customers/" + urllib.parse.quote(customer_id))
+        if code >= 500 or code == 429:
+            raise SquareUnavailable(f"Square answered {code}")
         if code == 200:
             email = ((out.get("customer") or {}).get("email_address") or "").strip()
     return email if EMAIL_RE.match(email) else ""
@@ -1055,11 +1085,16 @@ def monitored_sites(now=None):
             website = (meta.get("website") or "").strip()
             if not s or not website or not subscription_is_current(s, now):
                 continue
-            pay = _pay_of(o, cache) or _invoice_payment(s, cust, loc)
-            if not pay or not _amount_ok(pay, "monitor", meta) or _refunded(pay):
+            try:
+                pay = _pay_of(o, cache) or _invoice_payment(s, cust, loc)
+                if not pay or not _amount_ok(pay, "monitor", meta) or _refunded(pay):
+                    continue
+                email = _email_for(pay, cust)
+            except SquareUnavailable:        # one order we can't read must not stop everyone else's check
+                sys.stderr.write("monitoring: one order could not be read this time\n")
                 continue
             out.append({"subscription_id": s["id"], "customer_id": cust, "order_id": o["id"],
-                        "website": website, "email": _email_for(pay, cust),
+                        "website": website, "email": email,
                         "state": decode_monitor_state(meta.get(MON_KEY))})
     return out
 
@@ -1213,7 +1248,7 @@ def find_orders(email, now=None, max_pages=5):
         raise PaymentError("Enter the email address you paid with.")
     _, _, loc = _cfg()
     begin = datetime.fromtimestamp((now or time.time()) - MAX_AGE_S, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    cursor, hits = None, []
+    cursor, hits, profiles = None, [], None
     for _ in range(max_pages):
         q = {"begin_time": begin, "location_id": loc, "limit": "100", "sort_order": "DESC"}
         if cursor:
@@ -1222,9 +1257,14 @@ def find_orders(email, now=None, max_pages=5):
         if code != 200:
             raise SquareUnavailable(f"Square answered {code}")
         for pay in out.get("payments") or []:
-            if (pay.get("buyer_email_address") or "").strip().lower() != email.lower():
-                continue
             if pay.get("status") != "COMPLETED" or not ORDER_RE.match(pay.get("order_id") or ""):
+                continue
+            typed = (pay.get("buyer_email_address") or "").strip().lower()
+            if not typed and ORDER_RE.match(pay.get("customer_id") or ""):
+                if profiles is None:         # no address on this payment: go by the customer profile
+                    profiles = _customers_by_email(email)
+                typed = email.lower() if pay["customer_id"] in profiles else ""
+            if typed != email.lower():
                 continue
             hits.append(pay["order_id"])
         cursor = out.get("cursor")
@@ -1297,6 +1337,9 @@ def find_monitor_orders(email, now=None):
             except PaymentError:
                 continue
             seen.add(o["id"])
+            paid_with = (p.get("buyer_email") or "").strip().lower()
+            if paid_with and paid_with != email.strip().lower():
+                continue        # the profile's address was changed since, or two people share a profile
             found.append({"order_id": o["id"], "website": p["website"], "created": p["created"]})
     found.sort(key=lambda x: -x["created"])
     return found[:10]
@@ -1394,7 +1437,9 @@ def _check_setup(res):
                             "so monitoring undercuts the Checkup"))
     for k in ("SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL"):
         res.append(("OK", f"{k} is set") if os.environ.get(k) else
-                   ("WARN", f"{k} is not set (reports then start only when the buyer lands)"))
+                   ("FAIL" if env == "production" else "WARN",
+                    f"{k} is not set (" + ("so nothing is on sale" if env == "production" else
+                                           "reports then start only when the buyer lands") + ")"))
     if not (tok and env and loc):
         res.append(("FAIL", "skipped the Square checks because settings above are missing"))
         return

@@ -331,6 +331,7 @@
           var d = r.data || {};
           if (r.status === 200 && d.ok === true) {
             status.hidden = true;
+            C.forgetOrder(win);                    // the address bar has it now
             C.clear(out);
             out.appendChild(renderReport(doc, d, cfg, orderId));
             Array.prototype.forEach.call(out.querySelectorAll('[data-action="print"]'), function (b) {

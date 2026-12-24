@@ -32,12 +32,26 @@
     return typeof value === "string" && ORDER_RE.test(value);
   }
 
+  var LAST_ORDER_MS = 24 * 3600 * 1000;
+
+  /* The order this browser went to pay for: "id time". Kept only until the report has loaded, and
+     a day at most, so the next person at a shared computer can't open it from here. */
   function rememberOrder(win, id) {
-    try { if (isOrderId(id)) win.localStorage.setItem(LAST_ORDER_KEY, id); } catch (e) { /* private mode */ }
+    try { if (isOrderId(id)) win.localStorage.setItem(LAST_ORDER_KEY, id + " " + Date.now()); } catch (e) { /* private mode */ }
+  }
+
+  function forgetOrder(win) {
+    try { win.localStorage.removeItem(LAST_ORDER_KEY); } catch (e) { /* private mode */ }
   }
 
   function lastOrder(win) {
-    try { var v = win.localStorage.getItem(LAST_ORDER_KEY); return isOrderId(v) ? v : ""; } catch (e) { return ""; }
+    try {
+      var v = String(win.localStorage.getItem(LAST_ORDER_KEY) || "").split(" ");
+      var age = Date.now() - Number(v[1]);
+      if (v.length === 2 && isOrderId(v[0]) && age >= 0 && age < LAST_ORDER_MS) return v[0];
+      if (v[0]) forgetOrder(win);
+    } catch (e) { /* private mode */ }
+    return "";
   }
 
   /* The plans the API sells. Names and descriptions are ours; prices and availability come
@@ -229,7 +243,6 @@
     var cfg = {
       apiBase: isHttpsUrl(apiBase) ? apiBase : "",
       checkout: raw.checkout !== false,
-      emails: raw.emails === true,
       price: typeof raw.price === "string" && raw.price.length <= 20 ? raw.price : "$29",
       supportEmail: typeof raw.supportEmail === "string" &&
         /^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$/.test(raw.supportEmail) ? raw.supportEmail : ""
@@ -356,6 +369,7 @@
     isCheckoutUrl: isCheckoutUrl,
     isOrderId: isOrderId,
     rememberOrder: rememberOrder,
+    forgetOrder: forgetOrder,
     lastOrder: lastOrder,
     startCheckout: startCheckout,
     PLAN_NAMES: PLAN_NAMES,

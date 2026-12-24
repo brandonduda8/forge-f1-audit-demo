@@ -60,7 +60,11 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
   written on the Square order (`apex_report_delivered`) before anything goes out, so neither a restart nor a second
   server can give the other. A refunded link stops working. Each refund has its own idempotency key, kept for retries.
 - Free checks and paid reports have separate one-at-a-time worker pools; parallel loads of one report share one run.
-- `POST /api/find` (email + website) finds a lost report link from Square's payments, so a buyer never has to write in.
+- `POST /api/find` (email + website) emails a lost report link to the address that paid. A link opens the report and
+  can cancel a subscription, so it is never shown on the page, and the answer never says whether anything was found.
+- With production Square, checkout stays off until buyer emails work (the server signs in to the mail provider to check) and the webhook
+  is set: without them a buyer who
+  closes the tab has no way back to the report. Sandbox sells without email.
 - Rate limits: free check 5 per visitor and 3 per website per hour, 60 total per hour; checkouts 10 per visitor
   and 200 total per hour.
 

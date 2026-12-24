@@ -1,30 +1,11 @@
-/* Apex Forge Website Checkup — find a lost report link (email + website).
-   API data only reaches the page through textContent. */
+/* Apex Forge Website Checkup — ask for a lost report link by email.
+   The link itself never comes back to this page: it goes to the inbox that paid. */
 (function () {
   "use strict";
 
   var C = (typeof module !== "undefined" && module.exports) ? require("./common.js") : window.ApexCommon;
-  var PATH_RE = /^report\.html\?order_id=[A-Za-z0-9_-]{10,64}$/;
   var EMAILED_MESSAGE = "We've emailed the links to that address if we found any. It can take a few minutes; check your spam folder too. " +
-    "Use the email you typed at checkout.";
-
-  function renderMatches(doc, list, data) {
-    C.clear(list);
-    var reports = (data && Array.isArray(data.reports)) ? data.reports : [];
-    var n = 0;
-    reports.slice(0, 5).forEach(function (r) {
-      if (!r || typeof r.path !== "string" || !PATH_RE.test(r.path)) return;
-      var when = C.formatWhen(r.created);
-      var a = C.el(doc, "a", { text: "Open the report for " + C.str(r.site, 100) });
-      a.setAttribute("href", r.path);           // checked against PATH_RE above: same-site page only
-      var id = r.path.split("order_id=")[1];
-      list.appendChild(C.el(doc, "li", {}, [a, when ? " (bought " + when + ")" : null, " · ",
-        C.localLink(doc, C.dashboardHref(id), "Dashboard")]));
-      n += 1;
-    });
-    list.hidden = n === 0;
-    return n;
-  }
+    "Use the email you typed at checkout. We send at most two of these an hour for one website.";
 
   function init(doc, win) {
     var cfg = C.getConfig(win);
@@ -33,8 +14,7 @@
     var site = doc.getElementById("find-site");
     var btn = doc.getElementById("find-btn");
     var status = doc.getElementById("find-status");
-    var list = doc.getElementById("find-result");
-    if (!form || !email || !site || !btn || !status || !list) return;
+    if (!form || !email || !site || !btn || !status) return;
 
     function showStatus(text, isError, spinning) {
       C.clear(status);
@@ -61,8 +41,7 @@
       }
       busy = true;
       btn.disabled = true;
-      list.hidden = true;
-      showStatus("Looking for your report…", false, true);
+      showStatus("Sending your request…", false, true);
       C.fetchJson(cfg.apiBase + "/api/find", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -70,14 +49,15 @@
       }, 90000, function () { showStatus(C.WAKE_MESSAGE, false, true); }, 8000)
         .then(function (r) {
           if (r.status === 200 && r.data && r.data.ok === true && r.data.emailed === true) {
-            // Emails are on: the links went to that inbox, never to this page (so a stranger can't open or cancel).
-            C.clear(list);
-            list.hidden = true;
             showStatus(EMAILED_MESSAGE, false, false);
-          } else if (r.status === 200 && r.data && r.data.ok === true && renderMatches(doc, list, r.data) > 0) {
-            showStatus("Found it. Bookmark the report page this time.", false, false);
+          } else if (r.data && r.data.emails_off === true && cfg.supportEmail) {
+            showStatus("We can't email report links yet. Write to us from the email address you paid with, " +
+              "and we'll send your link there: ", true, false);
+            var a = C.el(doc, "a", { text: cfg.supportEmail });
+            a.setAttribute("href", "mailto:" + cfg.supportEmail);     // checked in getConfig
+            status.appendChild(a);
           } else {
-            showStatus(C.errorText(r.data, "We couldn't find a report for that email and website."), true, false);
+            showStatus(C.errorText(r.data, "Something went wrong. Please try again in a minute."), true, false);
           }
         }, function () { showStatus(C.NETWORK_MESSAGE, true, false); })
         .catch(function () { showStatus("Something went wrong. Please try again.", true, false); })
@@ -86,7 +66,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderMatches: renderMatches, init: init, EMAILED_MESSAGE: EMAILED_MESSAGE };
+    module.exports = { init: init, EMAILED_MESSAGE: EMAILED_MESSAGE };
   } else {
     init(document, window);
   }

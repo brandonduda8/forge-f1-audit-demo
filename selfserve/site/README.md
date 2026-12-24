@@ -13,20 +13,21 @@ scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
    `GET {APEX_API_BASE}/api/plans` at runtime: until it answers only the one-time Website Checkup
    can be bought (at `APEX_PRICE`), Pro needs the API to list it as available, and the Monthly
    Monitoring card stays hidden unless the API lists it as available (the API only sells it while buyer
-   emails are on). Monitoring has two prices, shown everywhere it is described as "$29 for the first
-   month, then $19 a month" from the plan's `first_cents` and `cents` (`data-plan-terms`,
+   emails work; with real money it sells nothing until they and Square's webhook work). Monitoring's price is shown everywhere as "$29 a month" (or, with an
+   intro price, "$29 for the first month, then $19 a month") from the plan's `first_cents` and `cents` (`data-plan-terms`,
    `data-plan-first-price`, `data-plan-price`; the pages' own text is the fallback). The API creates a Square payment link whose
    order holds the website, and returns its URL and the order id. The page checks the
    URL is Square's own (`square.link`, `checkout.square.site`, `squareup.com`,
-   `squareupsandbox.com`), saves the order id in this browser, and goes there.
+   `squareupsandbox.com`), saves the order id in this browser (until the report has loaded, a day at most), and goes there.
    Card details are typed only on Square's page.
 3. Square redirects to `report.html` (in production with `?orderId=...`). The page takes
    `order_id`, then `orderId`, then the saved order id; calls
    `GET {APEX_API_BASE}/api/report?order_id=...`; and shows the full report, a Download PDF
    link and a Print button. If the site can't be reached the page offers an automatic refund
    via `POST {APEX_API_BASE}/api/refund`.
-4. `find.html` gets a lost link back from the email paid with plus the website. When the API answers
-   `{"ok": true, "emailed": true}` (buyer emails on) the links went to that inbox and the page shows none.
+4. `find.html` asks for a lost link with the email paid with plus the website. The links only ever go to
+   that inbox: the API answers `{"ok": true, "emailed": true}` whether or not it found anything, and the
+   page never shows a link. When buyer emails don't work it gives the support address instead.
 5. `dashboard.html?order_id=...` (linked from the report page and Find my report) shows the plan,
    the report link, check history, the latest changes and the subscription; Monthly Monitoring can
    be cancelled there after an in-page confirmation (`POST /api/cancel`); the Monitoring section then
@@ -64,7 +65,6 @@ scripts, fonts, images, CDNs, analytics or trackers. The only build step writes
 | `APEX_CHECKOUT` | no | `on` (default) or `off`. `off` hides buying. |
 | `APEX_PRICE` | no | Price label shown on the page. Default `$29`. Keep it in sync with the API's `CHECKUP_PRICE_CENTS`. |
 | `APEX_SUPPORT_EMAIL` | yes | Shown on the privacy and terms pages, for refund and privacy requests. |
-| `APEX_EMAILS` | no | `on` only when the API really sends buyer emails (`MAIL_BACKEND=smtp`). Default `off`: the pages then don't promise any email. |
 | `APEX_SITE_ORIGIN` | no | https origin the site is served at, e.g. `https://apex-checkup.onrender.com`. With `--publish` it adds canonical links to the indexable pages, `sitemap.xml`, and the robots.txt Sitemap line. Unset: none of those. |
 
 `build_config.py` checks that the API URL is https and the email looks like one. If anything is wrong it prints a clear message, does not write
@@ -92,7 +92,7 @@ Create a Render **Static Site** pointing at this folder:
 - Build command: `python3 build_config.py --publish public`
 - Publish directory: `public`
 - Environment: set `APEX_API_BASE`, `APEX_SUPPORT_EMAIL` and optionally `APEX_PRICE`, `APEX_CHECKOUT`,
-  `APEX_EMAILS`, `APEX_SITE_ORIGIN`.
+  `APEX_SITE_ORIGIN`.
 
 Render's static-site build image includes Python 3, so no install step is needed.
 Render serves `404.html` for missing paths automatically when it exists at the

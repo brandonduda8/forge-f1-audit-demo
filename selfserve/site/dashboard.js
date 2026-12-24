@@ -217,7 +217,7 @@
     }
 
     if (!C.isOrderId(orderId)) {
-      showStatus("This link is missing its order reference. Use Find my report with the email you paid with, then open the dashboard from your report.", true, false);
+      showStatus("This link is missing its order reference. Use Find my report: it emails your report and dashboard links to the address you paid with.", true, false);
       return;
     }
     try {
