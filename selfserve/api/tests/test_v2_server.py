@@ -108,8 +108,11 @@ class FakePay:
     def claim_refund(self, paid):
         return "taken" if self.orders[paid["order_id"]].get("delivered") else "ok"
 
-    def release_refund(self, paid):
+    def release_refund(self, paid, tried=True):
         return True
+
+    def claim_mail(self, paid):
+        return "sent" if paid["order_id"] in self.ready else "ok"
 
     def set_monitor_state(self, paid, *, last, month, failing, not_measured):
         self.state_writes.append((paid["order_id"], last, month))
@@ -191,7 +194,7 @@ class FakePay:
         return None, None
 
     def install(self, monkeypatch):
-        for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "create_checkout", "public_plans",
+        for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "claim_mail", "create_checkout", "public_plans",
                      "subscription_for_order", "cancel_subscription", "monitored_sites", "sales_summary",
                      "verify_webhook", "event_kind", "set_monitor_state", "mark_mailed", "plan_info",
                      "refund", "find_orders", "find_monitor_orders"):
@@ -204,13 +207,19 @@ def _quick(monkeypatch, tmp_path):
     monkeypatch.setenv("APEX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
     monkeypatch.setattr(server, "FIND_SLOT_S", 0)
+    monkeypatch.setattr(server, "GUESS_SLOT_S", 0)
+    monkeypatch.setattr(server.vault, "RACE_S", 0)
     mailer._alerted.clear()
     with server._lock:
         for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
-                  server._sending, server._unsure, server._orders_met):
+                  server._sending, server._unsure, server._orders_met, server._orders_paid, server._owed,
+                  server._taken_up, server._done, server._rooms):
             d.clear()
         server._paid_waiting = 0
-        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
+        server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
+                             partial=False)                       # tried: no sweep unless a test asks
+        server._notices.update(accepted=0, rejected=0)
+        server._last_status = None
     server.jobs.clear()
     yield
 
@@ -855,9 +864,9 @@ def test_dashboard_refusals(api):
 
 
 def test_dashboard_rate_limited(api, monkeypatch):
-    monkeypatch.setitem(server.LIMITS, "dash-ip", (3, 3600))
-    codes = [call(api["base"], "/api/dashboard?order_id=" + OID_CHECKUP)[0] for _ in range(4)]
-    assert codes == [200, 200, 200, 429]
+    monkeypatch.setitem(server.LIMITS, "order", (3, 3600))        # also an order that was paid
+    codes = [call(api["base"], "/api/dashboard?order_id=" + OID_CHECKUP)[0] for _ in range(5)]
+    assert codes == [200, 200, 200, 200, 429]                     # (the first one found out that it was paid)
 
 
 def test_cancel_only_for_monitor_orders(api):
@@ -1240,6 +1249,63 @@ def test_a_waiting_buyer_gets_a_worker_before_the_next_monitoring_site(monkeypat
     assert server._paid_waiting == 0
 
 
+def test_reports_a_restart_left_unfinished_let_every_live_buyer_go_first(monkeypatch, capture_mail):
+    """Twenty to make up for, one worker: someone who just paid waits for the check that is running, not for twenty."""
+    monkeypatch.setitem(server.POOLS, "paid", threading.BoundedSemaphore(1))
+    started, go, order = threading.Event(), threading.Event(), []
+
+    def runner(mode, url):
+        order.append(url)
+        started.set()
+        assert go.wait(20)
+        return result()
+    monkeypatch.setattr(server, "_run_runner", runner)
+    monkeypatch.setattr(server.vault, "load", lambda o: None)
+    monkeypatch.setattr(server, "_save", lambda sid, res, plan: res)
+    monkeypatch.setattr(server, "_follow_up", lambda *a: None)
+    monkeypatch.setattr(square_api, "claim_delivery", lambda sess: "ok")
+    monkeypatch.setattr(square_api, "get_paid_order", lambda o, **k: {"order_id": o, "website": "https://%s.example/" % o[-6:].lower(),
+                                                                      "plan": "checkup"})
+    old = ["ORD%022d" % n for n in range(20)]
+    for o in old:
+        server.start_prewarm(o, background=True)
+    assert started.wait(10) and wait_for(lambda: len(server._inflight) == 20)
+    got = {}
+    live = [threading.Thread(target=lambda o=o: got.update({o: server.paid_result(o)[0]})) for o in ("ORD" + "L" * 22, old[-1], old[-2])]
+    [t.start() for t in live]
+    try:
+        # someone new, and two buyers whose own report was still waiting for a quiet moment
+        assert wait_for(lambda: server._paid_waiting == 3)
+        go.set()
+        [t.join(20) for t in live]
+        assert set(got.values()) == {200}
+        assert {u[8:14] for u in order[1:4]} == {"llllll", "%06d" % 19, "%06d" % 18}
+        assert wait_for(lambda: not server._prewarming and not server._inflight)
+        assert len(order) == len(set(order)) == 21                # and each was checked once
+    finally:
+        go.set()
+
+
+def test_one_site_that_goes_wrong_never_costs_the_others_their_monthly_check(db, fake, capture_mail, monkeypatch):
+    fake.sites = [{"subscription_id": "S%d" % n, "order_id": o, "website": w, "email": "m%d@shop.example" % n}
+                  for n, (o, w) in enumerate([(OID_MON, "https://watch.example/"), (OID_PRO, "https://pro.example/"),
+                                              (OID_OLD, "https://old.example/"), (OID_CHECKUP, "https://shop.example/")])]
+    real, kept = fake.get_paid_order, []
+    monkeypatch.setattr(square_api, "get_paid_order", lambda o: real(o) if o != OID_MON else {}["cut off"])
+
+    def on_result(o, res):
+        if o == OID_PRO:
+            raise RuntimeError("odd")
+
+    def on_failed(o):
+        kept.append(o)
+        raise server.vault.VaultDown("x")
+    c = monitor.run_monitoring(lambda m, u: result() if "old" not in u else {"ok": False}, now=JAN1, store=db, on_result=on_result,
+                               on_failed=on_failed)
+    assert (c["sites"], c["scanned"], c["not_checked"], c["emails_sent"]) == (4, 1, 3, 1)
+    assert kept == [OID_MON, OID_PRO, OID_OLD]                    # each of these keeps the report it has
+
+
 def test_monitoring_pauses_between_sites(fake, db, monkeypatch, capture_mail):
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0.3)
     fake.sites = fake.sites + [dict(fake.sites[0], subscription_id="SUB2", order_id=OID_PRO,
@@ -1340,6 +1406,7 @@ def real_money(monkeypatch):
     monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
     monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
     monkeypatch.setenv("REPORT_STORE", "disk")
+    monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
 
 
@@ -1492,10 +1559,53 @@ def test_a_mail_server_that_drips_forever_is_cut_off(api, smtp, real_money, monk
 
 def test_the_owners_stop_button(api, smtp, real_money, monkeypatch):
     assert on_sale(api)[1] == 200
+    for v in ("off", " OFF ", "no", "false", "0", "stop", "off.", '"off"', ""):              # whatever they type, they meant stop
+        monkeypatch.setenv("SELLING", v)
+        assert on_sale(api) == ([], 503), v
+    for v in ("on", " On "):
+        monkeypatch.setenv("SELLING", v)
+        assert on_sale(api)[1] == 200
+    monkeypatch.delenv("SELLING")
+    assert on_sale(api)[1] == 200
     monkeypatch.setenv("SELLING", "off")
-    assert on_sale(api) == ([], 503)
     monkeypatch.setenv("SQUARE_ENV", "sandbox")
     assert on_sale(api) == ([], 503)
+
+
+def test_no_real_sale_while_reports_cannot_be_saved(api, smtp, real_money, monkeypatch):
+    assert on_sale(api)[1] == 200
+    monkeypatch.setattr(server.vault, "works", lambda: False)
+    assert on_sale(api) == ([], 503)
+
+
+ADDRESSES = ("Brandon <me@apex.example>", "me@apex", "me@apex.example, you@apex.example", "me at apex")
+
+
+@pytest.mark.parametrize("name", ["MAIL_FROM", "MAIL_REPLY_TO", "ALERT_EMAIL"])
+def test_one_address_that_cannot_be_used_stops_real_sales_and_is_named(api, smtp, real_money, monkeypatch, capsys, name):
+    """With a bad MAIL_REPLY_TO every email failed, while the mail server let us in and the shop stayed open."""
+    import square_cli
+    assert on_sale(api)[1] == 200 and ready_mail() is True
+    for bad in ADDRESSES:
+        monkeypatch.setenv(name, bad)
+        assert not mailer.enabled() and mailer.bad_setting() == name and on_sale(api) == ([], 503)
+        [(level, line)] = square_cli._mail_rows()
+        server.check_startup()
+        err = capsys.readouterr().err
+        assert level == "FAIL" and name in line and name in err and bad not in line + err
+    monkeypatch.setenv(name, " me@apex.example ")
+    assert mailer.enabled() and mailer.bad_setting() == ""
+    assert wait_for(lambda: on_sale(api)[1] == 200) and ready_mail() is True
+
+
+def test_an_email_we_cannot_write_is_noticed_before_anyone_buys(api, smtp, real_money, monkeypatch):
+    real = mailer.compose
+    for kind in mailer.KINDS:                                     # each kind that a buyer or the owner may need
+        monkeypatch.setattr(mailer, "compose", lambda k, to, **c: real(k, to, **c) if k != kind else {}["a mistake in a text"])
+        with mailer._health_lock:
+            mailer._health["for"] = None
+        assert mailer.works() is False and mailer.why_not() == "KeyError" and on_sale(api) == ([], 503)
+    assert smtp.messages == []
 
 
 def test_many_visitors_cause_one_mail_check(smtp):
@@ -1633,6 +1743,7 @@ def test_a_paid_check_without_an_honest_grade_ends_in_a_refund_not_an_empty_repo
     assert buyers(capture_mail) == ["We couldn't finish the check of pro.example yet"]
     code, _, body = call(api["base"], "/api/report?order_id=" + OID_CHECKUP)
     assert code == 422 and body["refundable"] is True and "drawn by JavaScript" in body["error"] and "report" not in body
+    assert "You can try again" not in body["error"] and "refund yourself" in body["error"]    # another try ends the same
     server._fatal.clear()                                         # after a restart the refund looks again
     assert call(api["base"], "/api/refund", {"order_id": OID_CHECKUP})[0] == 200
 

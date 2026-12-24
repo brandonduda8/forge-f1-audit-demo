@@ -91,7 +91,7 @@ MARKER = "apex-checkup-v1"
 
 class FakeSquare:
     """Enough of Square's API for Apex Forge, shaped like Square's documented responses:
-    payment links (order or quick_pay + subscription_plan_id), orders (get, update, search),
+    payment links (order or quick_pay + subscription_plan_id), orders (get, update, search, batch-retrieve),
     payments (get, list), refunds, locations, catalog (subscription plans), subscriptions
     (search, get, cancel), customers (get, search by email) and invoices (get).
     UpdateOrder behaves like Square's: the version must match (else VERSION_MISMATCH), an
@@ -104,7 +104,8 @@ class FakeSquare:
     merges it, so this is the harsher guess. decline_refunds = True answers refunds with a plain 400.
     lose_answers = [("PUT", path prefix), ...]: that request is carried out once, but its answer
     never arrives (a 504). fail_paths = {path prefix: status} makes any matching
-    request answer that status (e.g. 500). Loopback only; never talks to Square."""
+    request answer that status (e.g. 500). cut_paths = {path prefix, ...}: the connection drops in the
+    middle of those answers. Loopback only; never talks to Square."""
 
     def __init__(self, page_size=4, refund_status="PENDING", token=None):
         self.orders, self.payments = {}, {}
@@ -129,6 +130,7 @@ class FakeSquare:
         self.decline_refunds = False
         self.lose_answers = []
         self.fail_paths = {}       # path prefix -> HTTP status to answer (5xx tests)
+        self.cut_paths = set()
         self.invoices = {}
         self.customer_searches = []
         self._order_put_keys = {}  # idempotency key -> (body json, response)
@@ -151,9 +153,10 @@ class FakeSquare:
 
             def _write(self, code, obj):
                 b = json.dumps(obj).encode()
+                cut = any(self.path.startswith(p) for p in fake.cut_paths)
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(b)))
+                self.send_header("Content-Length", str(len(b) + 100 * cut))
                 self.end_headers()
                 self.wfile.write(b)
 
@@ -278,6 +281,13 @@ class FakeSquare:
                 if path == "/v2/orders/search":
                     fake.order_searches.append(body)
                     return self._send(200, fake._search_orders(body))
+                if path == "/v2/orders/batch-retrieve":
+                    ids = body.get("order_ids")
+                    if not isinstance(ids, list) or not 1 <= len(ids) <= 100:      # Square: at most 100 per request
+                        return self._bad("INVALID_VALUE", "order_ids")
+                    rows = [fake.orders[i] for i in ids if i in fake.orders
+                            and body.get("location_id") in (None, fake.orders[i]["location_id"])]
+                    return self._send(200, {"orders": rows} if rows else {})
                 if path == "/v2/subscriptions/search":
                     fake.sub_searches.append(body)
                     filt = ((body.get("query") or {}).get("filter") or {})

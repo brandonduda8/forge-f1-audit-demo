@@ -18,8 +18,9 @@ sys.path.insert(0, os.path.dirname(HERE))
 import server  # noqa: E402
 import square_api as pay  # noqa: E402
 import vault  # noqa: E402
-from test_money_gaps import DAY, SITE, api, oid, outcome, refund, refunded_money, report, site, sq  # noqa: E402,F401
-from test_nobody_left_behind import deep, mail, parts, restart, sold, to  # noqa: E402,F401
+from test_money_gaps import (DAY, SITE, api, oid, outcome, refund, refunded_money, report, site, sq,  # noqa: E402,F401
+                             subscriber)
+from test_nobody_left_behind import deep, mail, parts, quiet, restart, sold, to  # noqa: E402,F401
 from test_v2_server import call, result, wait_for  # noqa: E402
 
 KEY, SECRET, BUCKET = "keyid0001", "very/secret+key", "apex-reports"
@@ -103,6 +104,7 @@ def s3(sq, monkeypatch):                                                        
     monkeypatch.setattr(server, "SAVE_RETRIES", (0.1,) * 30)
     yield fake
     fake.srv.shutdown()
+    fake.srv.server_close()
 
 
 def saved(s3):
@@ -209,7 +211,7 @@ def test_a_refund_that_began_is_finished_even_if_a_report_turned_up(sq, site, ap
     assert server.prewarm(o) is True
     assert pay.claim_refund(pay.get_paid_order(o), now=time.time() - 9999) == "ok"
     restart(tmp_path)
-    assert refund(api, o)[0] == 200 and refunded_money(sq, o) == 2900 and saved(s3) == []
+    assert refund(api, o)[0] == 200 and refunded_money(sq, o) == 2900 and wait_for(lambda: saved(s3) == [])
 
 
 def test_a_refund_deletes_the_report_also_when_the_storage_is_down_for_a_moment(sq, site, api, s3, tmp_path):        # noqa: F811,E501
@@ -263,7 +265,7 @@ def test_the_sweep_deletes_old_reports_once_a_day(sq, site, s3, mail):          
     vault.save(oid("ANCIENT"), result(), "checkup")
     server._sweep["purged"] = 0
     server.sweep()
-    assert saved(s3) == []
+    assert wait_for(lambda: saved(s3) == [])
     lists = sum(1 for m, p, _ in s3.calls if m == "GET" and p == "/" + BUCKET)
     server.sweep()
     assert sum(1 for m, p, _ in s3.calls if m == "GET" and p == "/" + BUCKET) == lists
@@ -314,7 +316,7 @@ def test_health_and_sales_follow_the_storage(sq, site, mail, api, s3, parts, mon
     assert wait_for(lambda: deep(api) == (503, ["storage"]))
     s3.down = 0
     assert wait_for(lambda: deep(api) == (200, []))
-    assert to(mail, "owner@apex.example") == ["Checkup alert: Storage stopped working."]
+    assert wait_for(lambda: to(mail, "owner@apex.example") == ["Checkup alert: Storage stopped working."])
     assert wait_for(lambda: not [n for n in s3.objects if n.startswith("probe/")])
 
 
@@ -325,3 +327,249 @@ def test_disk_files_are_private(sq, site, api, monkeypatch):                    
     path = vault._path(vault._name(o))
     assert os.stat(path).st_mode & 0o077 == 0 and os.stat(os.path.dirname(path)).st_mode & 0o077 == 0
     assert call(api, "/api/report?order_id=" + o)[0] == 200 and DAY and SITE
+
+
+# ---------------------------------------------------------------- a report never changes, whoever saves it last
+
+def other_report(score):
+    return lambda *a, **k: result(score=score, site="bobs-roofing.example")
+
+
+def test_a_late_save_never_replaces_what_another_server_showed(sq, site, api, s3, mail, tmp_path, monkeypatch):     # noqa: F811,E501
+    """This server built one and couldn't save it; meanwhile the new server built, saved and showed its own."""
+    monkeypatch.setattr(server, "SAVE_RETRIES", (0.5,) * 30)
+    o = sold(sq, "LATESAVE")
+    monkeypatch.setattr(server, "run_checkup", other_report(11))
+    s3.down = 503
+    assert server.prewarm(o) is True and server._built(o)["score"] == 11
+    s3.down = 0
+    assert vault.save(o, result(score=99, site="bobs-roofing.example"), "checkup")["score"] == 99      # the other server's
+    assert wait_for(lambda: server._built(o)["score"] == 99)      # found out before anyone opened ours
+    assert vault.load(o)["result"]["score"] == 99
+    assert report(api, o)[1]["score"] == 99
+
+
+def test_a_late_save_does_replace_when_the_buyer_saw_this_one(sq, site, api, s3, tmp_path, monkeypatch):             # noqa: F811,E501
+    o = sold(sq, "LATESEEN")
+    monkeypatch.setattr(server, "run_checkup", other_report(11))
+    s3.down = 503
+    assert report(api, o)[1]["score"] == 11
+    vault_name = vault._name(o)
+    s3.down = 0
+    vault.save(o, result(score=99, site="bobs-roofing.example"), "checkup")                              # built by the other one, shown to nobody
+    assert wait_for(lambda: vault.load(o)["result"]["score"] == 11)
+    restart(tmp_path)
+    assert report(api, o)[1]["score"] == 11 and saved(s3) == [vault_name]
+
+
+def test_no_late_save_after_a_refund(sq, site, api, s3, monkeypatch):                         # noqa: F811
+    o = sold(sq, "LATEREFUND")
+    s3.down = 503
+    assert report(api, o)[0] == 200
+    sq.refund_part(o, 2900)
+    monkeypatch.setattr(server, "RECHECK_S", -1)
+    assert report(api, o)[0] == 402
+    s3.down = 0
+    assert wait_for(lambda: not server.jobs.waiting("save:" + o) and not server.jobs.waiting("drop:" + o))
+    assert saved(s3) == []
+
+
+@pytest.mark.parametrize("provider", ["ignores the condition", "refuses the condition", "honours the condition"])
+def test_two_servers_saving_at_once_agree_on_one_report(sq, s3, monkeypatch, provider):       # noqa: F811
+    s3.knows_condition = provider != "refuses the condition"
+    if provider == "ignores the condition":                       # says yes, and overwrites
+        real = vault._call
+        monkeypatch.setattr(vault, "_call", lambda m, n, body=b"", headers=None, **k: real(
+            m, n, body, {a: b for a, b in (headers or {}).items() if a != "If-None-Match"}, **k))
+    monkeypatch.setattr(vault, "RACE_S", 3)
+    assert vault.works() and vault._state["refuses_seconds"] is (provider == "honours the condition")
+    for order in range(2):
+        o, got, start = oid("RACE%d" % order), {}, threading.Barrier(2)
+
+        def go(n):
+            start.wait()
+            got[n] = vault.save(o, result(score=n), "checkup")["score"]
+        ts = [threading.Thread(target=go, args=(n,)) for n in (1, 2)]
+        [t.start() for t in ts], [t.join(20) for t in ts]
+        assert got[1] == got[2] == vault.load(o)["result"]["score"]
+
+
+def test_a_saved_report_still_gets_its_email_and_clock_from_the_next_server(sq, site, api, s3, mail, tmp_path, monkeypatch):  # noqa: F811,E501
+    """The server that built it stopped before it got that far."""
+    o = sold(sq, "FOLLOWUP", plan="monitor", customer_id="CUSTFOLLOWUP1")
+    vault.save(o, result(site="bobs-roofing.example"), "monitor")
+    monkeypatch.setattr(server, "chase_ready_mail", lambda o: None)                                      # (this is about the first try)
+    assert report(api, o)[0] == 200
+    assert wait_for(lambda: to(mail, "buyer@example.com")) and site.runs == []
+    assert wait_for(lambda: sq.orders[o]["metadata"].get("apex_mon"))
+
+
+# ---------------------------------------------------------------- subscribers whose website is down
+
+def test_a_subscribers_report_outlives_their_websites_bad_month(sq, site, api, s3, mail, tmp_path, monkeypatch):     # noqa: F811,E501
+    import monitor
+    var = sq.add_plan_variation(2900)
+    o = subscriber(sq, monkeypatch, var, created=time.time() - 40 * DAY)
+    s3.now = time.time() - 40 * DAY
+    first = report(api, o)
+    assert first[0] == 200
+    assert wait_for(lambda: {"apex_mon", "apex_ready_mailed"} <= set(sq.orders[o]["metadata"]) and quiet())
+    s3.now, site.up = None, False
+    sq.orders[o]["metadata"]["apex_mon"] = pay.encode_monitor_state(last=time.time() - 40 * DAY)
+    monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
+    started = []
+    monkeypatch.setattr(monitor, "start_in_background", lambda run, **k: started.append((run, k)) or True)
+    server.start_monitoring()
+    counts = monitor.run_monitoring(started[0][0], **started[0][1])
+    assert counts["not_checked"] == 1
+    assert vault.purge() == 0
+    restart(tmp_path)
+    assert report(api, o) == first
+
+
+def test_how_long_a_report_is_kept_fits_the_promises():
+    """Links work for 30 days, and a monitored site is saved anew every month."""
+    assert vault.KEEP_S >= pay.MAX_AGE_S + 2 * DAY and vault.KEEP_S >= 33 * DAY
+    assert vault.KEEP_S <= 40 * DAY                               # and the privacy page says they go
+
+
+# ---------------------------------------------------------------- odd answers from the storage
+
+def test_a_connection_cut_in_the_middle_is_storage_trouble_like_any_other(sq, site, api, s3, mail, monkeypatch):     # noqa: F811,E501
+    import http.client
+    o = sold(sq, "CUTSTORE")
+    opener = vault.urllib.request.build_opener
+
+    class Cut:
+        def __init__(self, *a):
+            self.o = opener(*a)
+
+        def open(self, req, timeout=None):
+            r = self.o.open(req, timeout=timeout)
+            if s3.base in req.full_url:
+                r.read = lambda *a: (_ for _ in ()).throw(http.client.IncompleteRead(b"x", 100))
+            return r
+    monkeypatch.setattr(vault.urllib.request, "build_opener", Cut)
+    assert vault.works() is False
+    s3.objects[vault._name(o)] = (b"something", time.time())
+    with pytest.raises(vault.VaultDown):
+        vault.load(o)
+    assert server._save(o, result(), "checkup")["score"] == 80    # the buyer isn't kept waiting for it
+
+
+def test_a_report_damaged_inside_is_trouble_not_a_crash(sq, site, api, s3):                   # noqa: F811
+    o = sold(sq, "DAMAGEDIN")
+    assert report(api, o)[0] == 200
+    [name] = saved(s3)
+    body, at = s3.objects[name]
+    for i in range(12, len(body), 7):
+        s3.objects[name] = (body[:i] + bytes([body[i] ^ 0xff]) + body[i + 1:], at)
+        try:
+            vault.load(o)                                         # (a change gzip can't see is not our problem)
+        except vault.VaultDown:
+            pass
+
+
+def test_too_many_requests_is_worth_a_second_try(sq, s3, monkeypatch):                        # noqa: F811
+    s3.down = 429
+    real = vault.time.sleep
+    monkeypatch.setattr(vault.time, "sleep", lambda s: setattr(s3, "down", 0) or real(0))
+    assert vault.save(oid("PATIENT"), result(), "checkup") and vault.load(oid("PATIENT"))
+
+
+def test_a_huge_report_is_not_saved(sq, s3, monkeypatch):                                     # noqa: F811
+    monkeypatch.setattr(vault, "MAX_BYTES", 500)
+    big = dict(result(), junk=os.urandom(2000).hex())
+    with pytest.raises(vault.VaultDown):
+        vault.save(oid("HUGE"), big, "checkup")
+    assert saved(s3) == []
+
+
+def test_a_deletion_the_storage_missed_is_tried_again(sq, site, api, s3, monkeypatch):        # noqa: F811
+    o = sold(sq, "NOTDELETED")
+    assert report(api, o)[0] == 200
+    s3.down = 500
+    server._gone(o)
+    assert wait_for(lambda: [c for c in s3.calls if c[0] == "DELETE"]) and saved(s3)
+    s3.down = 0
+    assert wait_for(lambda: saved(s3) == [])
+
+
+def test_a_hanging_storage_does_not_hold_up_money(sq, site, api, monkeypatch):                # noqa: F811
+    hang, stuck = threading.Event(), []
+    monkeypatch.setattr(vault, "save", lambda *a, **k: (_ for _ in ()).throw(vault.VaultDown("x")))
+    monkeypatch.setattr(vault, "delete", lambda o: stuck.append(o) or hang.wait(20))
+    monkeypatch.setattr(server, "SAVE_RETRIES", (0.01,) * 3)
+    try:
+        t0 = time.time()
+        server._gone(sold(sq, "HANG1"))                           # nobody waits for the deletion
+        assert time.time() - t0 < 5 and wait_for(lambda: stuck)
+        server._save(oid("HANG2"), result(), "checkup")
+        done = []
+        server.jobs.later("a refund", lambda: done.append(1), (0.01,))
+        assert wait_for(lambda: done, 5) and server.jobs.waiting("save:" + oid("HANG2"))
+    finally:
+        hang.set()
+
+
+def test_the_test_file_never_stays_behind(sq, s3, monkeypatch):                               # noqa: F811
+    """Also when the storage goes down in the middle of the test."""
+    monkeypatch.setattr(vault, "BROKEN_S", 0)
+    monkeypatch.setattr(vault, "WORKS_S", 0)
+    real = vault._get
+    monkeypatch.setattr(vault, "_get", lambda n: (_ for _ in ()).throw(vault.VaultDown("cut")))
+    assert vault.works() is False
+    for _ in range(5):
+        with vault._lock:
+            vault._probe()
+    assert len(s3.objects) == 1
+    monkeypatch.setattr(vault, "_get", real)
+    assert wait_for(vault.works) and wait_for(lambda: not s3.objects)
+
+
+# ---------------------------------------------------------------- settings
+
+@pytest.mark.parametrize("name,value", [("S3_BUCKET", "Apex-Reports"), ("S3_ENDPOINT", "s3.us-east-005.backblazeb2.com"),
+                                        ("S3_ENDPOINT", "https://S3.us-east-005.backblazeb2.com"), ("S3_REGION", "US East"),
+                                        ("S3_KEY_ID", "two words"), ("S3_SECRET", "")])
+def test_a_storage_setting_that_cannot_be_used_is_named(sq, s3, monkeypatch, capsys, name, value):                   # noqa: F811,E501
+    import square_cli
+    monkeypatch.setenv(name, value)
+    monkeypatch.setattr(vault, "works", lambda: False)
+    monkeypatch.setattr(server, "maybe_sweep", lambda: None)
+    server.check_startup()
+    [(level, line)] = square_cli._store_rows()
+    for text in (capsys.readouterr().err, line):
+        assert name in text and ("is set but can't be used" in text) == bool(value) and "REPORT_STORE is not set" not in text
+        assert not value or value not in text
+    assert level == "FAIL"
+
+
+def test_a_disk_counts_as_lasting_only_when_the_owner_says_so(sq, monkeypatch):               # noqa: F811
+    monkeypatch.setenv("REPORT_STORE", "disk")
+    assert not vault.chosen() and "REPORT_DISK_IS_PERMANENT" in vault.problem()
+    monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
+    assert vault.chosen()
+    monkeypatch.setenv("REPORT_STORE", "off")
+    assert not vault.chosen()
+    monkeypatch.delenv("REPORT_STORE")
+    assert not vault.chosen()
+
+
+# ---------------------------------------------------------------- the one case only a person can settle
+
+def test_a_buyer_whose_delivered_report_is_nowhere_gets_a_person(sq, site, api, s3, mail, tmp_path, monkeypatch):    # noqa: F811,E501
+    """Storage down, Square's answer to the delivery lost, a restart, and then their website goes down:
+    Square says "handed over", nobody has a copy. No automatic refund (they may have read it), so the owner hears."""
+    monkeypatch.setattr(server, "SAVE_RETRIES", (99,))
+    s3.down = 503
+    o = sold(sq, "UNSHOWN")
+    sq.lose_answers.append(("PUT", "/v2/orders/"))
+    assert report(api, o)[0] == 503
+    restart(tmp_path)
+    s3.down, site.up = 0, False
+    code, body = report(api, o)
+    assert code == 422 and "write to us" in body["error"] and body["refundable"] is False
+    assert wait_for(lambda: to(mail, "owner@apex.example") == ["Checkup alert: A buyer can't open the report they paid for."])
+    site.up = True
+    assert report(api, o)[0] == 200                               # and when the site is back, so is a report

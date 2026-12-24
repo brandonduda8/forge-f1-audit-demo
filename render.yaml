@@ -45,7 +45,7 @@ services:
         value: "2900"
       - key: SQUARE_MONITOR_PLAN_VARIATION_ID   # printed by create-monitor-plan; monitoring stays hidden until set
         sync: false
-      - key: SELLING                # "off" stops new sales at once (people who already paid keep everything)
+      - key: SELLING                # only "on" sells; "off" stops new sales at once (people who already paid keep everything)
         value: "on"
       - key: ADMIN_TOKEN            # your owner page password, 24+ random characters; admin is off without it
         sync: false
@@ -71,7 +71,7 @@ services:
         sync: false
       - key: SMTP_PASSWORD
         sync: false
-      - key: MAIL_FROM
+      - key: MAIL_FROM              # these three: one bare address each, like you@example.com, with no name
         sync: false
       - key: MAIL_REPLY_TO          # an inbox you read: buyers are told they can reply
         sync: false

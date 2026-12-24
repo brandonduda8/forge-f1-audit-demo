@@ -43,7 +43,10 @@ def _mail_rows():
         return [(level, "buyer emails are off (MAIL_BACKEND), so " + ("nothing is on sale" if level == "FAIL" else
                  "Monthly Monitoring is hidden, and with production Square nothing would be on sale"))]
     if not mailer.enabled():
-        return [("FAIL", "buyer emails need SMTP_HOST, MAIL_FROM and SITE_ORIGIN")]
+        bad = mailer.bad_setting()
+        return [("FAIL", f"{bad} is " + ("not set" if not os.environ.get(bad, "").strip() else "set but can't be used: " + (
+                 "it must be the site's https address, nothing after the host name" if bad == "SITE_ORIGIN" else
+                 "it must be one bare email address, like you@example.com")) + ", so no email can go out")]
     if not mailer.owner():
         return [(level, "ALERT_EMAIL (your own inbox) is not set" + (", so nothing is on sale" if level == "FAIL" else ""))]
     if mailer.works():
@@ -57,12 +60,12 @@ def _store_rows():
     """Can finished reports be saved where they last?"""
     level = "FAIL" if pay.env_name() == "production" else "WARN"
     if not vault.chosen():
-        half = vault.kind() == "s3"
-        return [("FAIL" if half else level, ("REPORT_STORE is s3, but an S3_ setting is missing or looks wrong" if half else
-                 "REPORT_STORE is not set, so finished reports are lost when the server restarts")
-                 + (", so nothing is on sale" if level == "FAIL" else ""))]
+        level = "FAIL" if vault.kind() == "s3" else level
+        return [(level, vault.problem() + (", so nothing is on sale" if pay.env_name() == "production" else
+                                           "; finished reports are lost when the server restarts"))]
     if vault.kind() == "disk":
-        return [("WARN", "finished reports are saved on the server's own disk; Render's free plan wipes that")]
+        return [("WARN", "finished reports are saved on the server's own disk, which you said survives a restart "
+                         "(REPORT_DISK_IS_PERMANENT); Render's free plan wipes it")]
     if vault.works():
         return [("OK", "finished reports can be saved, read back and deleted")]
     return [("FAIL", "the storage doesn't take a test file; check the S3_ settings and what the key may do")]

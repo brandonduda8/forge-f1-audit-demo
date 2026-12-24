@@ -5,8 +5,8 @@ it is tried again after each following delay, then dropped. A key that is alread
 is not added twice. Everything here is lost on a restart, so it is only for work that has a
 second way to happen (the buyer's own visit, Square's repeated webhooks, the sweep).
 
-Jobs run in lanes, one thread each, so a mail server that hangs can't hold up money: use
-lane="mail" for anything that talks to the mail server.
+Jobs run in lanes, one thread each, so a mail server or a storage that hangs can't hold up money:
+use lane="mail" for anything that talks to the mail server, lane="store" for the storage.
 """
 import heapq
 import itertools
@@ -68,7 +68,7 @@ class _Lane:
                         self._push(key, fn, left)
 
 
-_lanes = {"money": _Lane("money"), "mail": _Lane("mail")}
+_lanes = {name: _Lane(name) for name in ("money", "mail", "store")}
 
 
 def later(key, fn, delays, lane="money"):

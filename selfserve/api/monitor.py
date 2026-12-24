@@ -21,6 +21,8 @@ leaves out refunded orders and subscriptions that are not paid up) and, for each
 
 A site that could not be checked this time (busy, unreachable, timed out) is
 counted as "not_checked": nothing is emailed and the next daily run tries again.
+The server is told (on_failed), so the report the subscriber already has is kept.
+Whatever goes wrong with one site, the others still get their turn.
 
 Paying buyers come first: the server hands in a run_checkup that waits while any
 buyer is waiting for a paid worker, and this module pauses PAUSE_BETWEEN_S
@@ -147,24 +149,24 @@ def _state(site):
             "not_measured": [str(x) for x in s.get("not_measured") or []]}
 
 
-def run_monitoring(run_checkup, now=None, *, store=None, on_result=None):
+def run_monitoring(run_checkup, now=None, *, store=None, on_result=None, on_failed=None):
     """Run once (returns counts), or {"busy": True} when another run is going."""
     if not _run_lock.acquire(blocking=False):
         return {"busy": True}
     try:
-        return _run(run_checkup, now, store, on_result)
+        return _run(run_checkup, now, store, on_result, on_failed)
     finally:
         _run_lock.release()
 
 
-def start_in_background(run_checkup, *, store=None, on_result=None):
+def start_in_background(run_checkup, *, store=None, on_result=None, on_failed=None):
     """Start a run in a daemon thread. False when one is already going."""
     if not _run_lock.acquire(blocking=False):
         return False
 
     def work():
         try:
-            _run(run_checkup, None, store, on_result)
+            _run(run_checkup, None, store, on_result, on_failed)
         except Exception as e:        # a background run must never take the server down
             sys.stderr.write(f"monitoring run failed: {type(e).__name__}\n")
         finally:
@@ -177,7 +179,7 @@ def _clock(now):
     return time.time() if now is None else now
 
 
-def _run(run_checkup, now, st, on_result):
+def _run(run_checkup, now, st, on_result, on_failed):
     st = st or store_mod.default()
     t0 = _clock(now)
     run_id = st.start_run(at=t0)
@@ -190,79 +192,87 @@ def _run(run_checkup, now, st, on_result):
         st.finish_run(run_id, counts, at=_clock(now))
         sys.stderr.write("monitoring run: could not list subscriptions from Square\n")
         return counts
-    seen, scanned_before = set(), False
+    seen, checked = set(), False
     for site in sites:
-        sub, oid, website = site.get("subscription_id"), site.get("order_id"), site.get("website")
-        if not sub or not oid or not website or sub in seen:
+        sub, oid = site.get("subscription_id"), site.get("order_id")
+        if not sub or not oid or not site.get("website") or sub in seen:
             continue
         seen.add(sub)
         counts["sites"] += 1
-        at = _clock(now)
-        month = month_key(at)
-        state = _state(site)
-        mail_key = f"monitor:{sub}:{month}"
-        if state["month"] == month or st.email_sent(mail_key):
-            counts["skipped_recent"] += 1                 # this month's email already went out
-            continue
-        local = None if state["last"] else st.baseline(oid)
-        last = state["last"] or (local["at"] if local else None)
-        if last and at - last < RESCAN_AFTER_S:
-            counts["skipped_recent"] += 1
-            continue
-        try:
-            paid = pay.get_paid_order(oid)
-        except pay.PaymentError:
-            counts["sites"] -= 1                          # refunded, expired or not ours: not monitored
-            continue
-        except Exception:
-            counts["not_checked"] += 1
-            continue
-        if paid.get("refunded") or paid.get("refund_started"):
-            counts["sites"] -= 1
-            continue
-        created = paid.get("created")
-        if not last and isinstance(created, (int, float)) and 0 <= at - created < RESCAN_AFTER_S:
-            counts["skipped_recent"] += 1                 # bought recently; the purchase report is the scan
-            continue
-        if scanned_before and PAUSE_BETWEEN_S:
+        if checked and PAUSE_BETWEEN_S:
             time.sleep(PAUSE_BETWEEN_S)                   # leave room for paying buyers
+        checked = False
         try:
-            res = run_checkup("full", website)
-        except Exception:
-            res = {"ok": False}
-        if not res.get("ok") or res.get("score") is None:
-            counts["not_checked"] += 1
-            waited = at - (last or created or at)
-            if waited > GIVE_UP_S:      # they pay every month and get nothing
-                mailer.alert("a monthly check keeps failing", "", f"Website: {_host(website)}",
-                             f"No result for {int(waited // 86400)} days. The subscriber still pays every month: write to them, "
-                             "or cancel and refund the subscription in your Square Dashboard.", about=oid)
-            continue
-        scanned_before = True
-        if on_result:                                     # hand it over first: it may be refused
+            what = _one_site(run_checkup, now, st, on_result, site)
+        except Exception as e:                            # never at the cost of the sites after it
+            sys.stderr.write(f"monitoring: one site failed ({type(e).__name__})\n")
+            what = "not_checked"
+        if what == "not_ours":
+            counts["sites"] -= 1
+        elif what in ("skipped_recent", "not_checked"):
+            counts[what] += 1
+        else:
+            checked = True
+            counts["scanned"] += 1
+            counts[what] += 1
+        if what == "not_checked" and on_failed:
             try:
-                given = on_result(oid, res)
-            except Exception:
-                given = False
-            if given is False:
-                counts["not_checked"] += 1
-                continue
-        counts["scanned"] += 1
-        at = _clock(now) if now is not None else int(time.time())
-        issues, nm = issues_of(res), not_measured_of(res)
-        prev = _baseline(st, oid, state, local, res)
-        changes = diff(prev, issues, res.get("grade"), res.get("score"), nm)
-        scan_id = st.add_scan(oid, res.get("site") or _host(website), res.get("grade"), res.get("score"), issues,
-                              source="monitor", changes=changes, at=at, plan="monitor", not_measured=nm,
-                              counted=False)
-        sent = _email_once(st, site, oid, res, changes, mail_key)
-        counts["emails_sent" if sent == "sent" else "emails_skipped"] += 1
-        if sent in ("sent", "no_mail"):
-            st.mark_counted(scan_id)
-            _record_state(paid, at, month, issues, nm)
+                on_failed(oid)
+            except Exception as e:
+                sys.stderr.write(f"monitoring: a saved report could not be kept ({type(e).__name__})\n")
     st.finish_run(run_id, counts, at=_clock(now))
     sys.stderr.write("monitoring run: " + " ".join(f"{k}={v}" for k, v in counts.items()) + "\n")
     return counts
+
+
+def _one_site(run_checkup, now, st, on_result, site):
+    """What happened: "skipped_recent", "not_ours" (refunded, expired), "not_checked", or, once it was
+    scanned, "emails_sent" or "emails_skipped"."""
+    sub, oid, website = site["subscription_id"], site["order_id"], site["website"]
+    at = _clock(now)
+    month = month_key(at)
+    state = _state(site)
+    mail_key = f"monitor:{sub}:{month}"
+    if state["month"] == month or st.email_sent(mail_key):
+        return "skipped_recent"                           # this month's email already went out
+    local = None if state["last"] else st.baseline(oid)
+    last = state["last"] or (local["at"] if local else None)
+    if last and at - last < RESCAN_AFTER_S:
+        return "skipped_recent"
+    try:
+        paid = pay.get_paid_order(oid)
+    except pay.PaymentError:
+        return "not_ours"
+    if paid.get("refunded") or paid.get("refund_started"):
+        return "not_ours"
+    created = paid.get("created")
+    if not last and isinstance(created, (int, float)) and 0 <= at - created < RESCAN_AFTER_S:
+        return "skipped_recent"                           # bought recently; the purchase report is the scan
+    try:
+        res = run_checkup("full", website)
+    except Exception:
+        res = {"ok": False}
+    if not res.get("ok") or res.get("score") is None:
+        waited = at - (last or created or at)
+        if waited > GIVE_UP_S:      # they pay every month and get nothing
+            mailer.alert("a monthly check keeps failing", "", f"Website: {_host(website)}",
+                         f"No result for {int(waited // 86400)} days. The subscriber still pays every month: write to them, "
+                         "or cancel and refund the subscription in your Square Dashboard.", about=oid)
+        return "not_checked"
+    if on_result and on_result(oid, res) is False:        # hand it over first: it may be refused
+        return "not_checked"
+    at = _clock(now) if now is not None else int(time.time())
+    issues, nm = issues_of(res), not_measured_of(res)
+    prev = _baseline(st, oid, state, local, res)
+    changes = diff(prev, issues, res.get("grade"), res.get("score"), nm)
+    scan_id = st.add_scan(oid, res.get("site") or _host(website), res.get("grade"), res.get("score"), issues,
+                          source="monitor", changes=changes, at=at, plan="monitor", not_measured=nm,
+                          counted=False)
+    sent = _email_once(st, site, oid, res, changes, mail_key)
+    if sent in ("sent", "no_mail"):
+        st.mark_counted(scan_id)
+        _record_state(paid, at, month, issues, nm)
+    return "emails_sent" if sent == "sent" else "emails_skipped"
 
 
 def _baseline(st, oid, state, local, res):

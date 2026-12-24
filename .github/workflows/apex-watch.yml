@@ -3,7 +3,7 @@ name: apex-watch
 # Square, buyer emails, the checker, the PDF maker, and nobody left waiting. When it isn't, this
 # run fails and GitHub emails the repository's owner. It works from outside, so it also notices
 # when the whole server is gone, which the server itself can't tell anyone.
-# The same visit keeps the free server awake and starts its sweep for unserved buyers.
+# The same visit keeps the free server awake, so its own sweep for unserved buyers goes on.
 # Does nothing until this repository secret exists:
 #   APEX_API_BASE    e.g. https://apex-checkup-api.onrender.com  (https only)
 # Optional secret:
@@ -34,6 +34,7 @@ jobs:
           api="${APEX_API_BASE%/}"
           # five looks, two minutes apart: a sleeping server, a redeploy or a hiccup is no alarm
           for i in 1 2 3 4 5; do
+            rm -f "$RUNNER_TEMP/state"      # never show an older answer than this look's
             code=$(curl -sS -m 90 -o "$RUNNER_TEMP/state" -w '%{http_code}' "$api/health?deep=1" || echo 000)
             site=200
             if [ -n "${APEX_SITE_ORIGIN:-}" ]; then

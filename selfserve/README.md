@@ -65,13 +65,22 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - With production Square, checkout stays off until buyer emails work (the server signs in to the mail provider to check) and the webhook
   is set: without them a buyer who
   closes the tab has no way back to the report. Sandbox sells without email.
-- Rate limits: free check 5 per visitor and 3 per website per hour, 60 total per hour; checkouts 10 per visitor
-  and 200 total per hour.
+- One buyer, one email, also when two servers run at once: the server that is about to send writes its name on the
+  Square order first (`apex_mailing`). If it dies before the email is out, the next one takes over five minutes later.
+- Rate limits: free check 5 per visitor and 3 per website per hour, 20 in all per ten minutes; checkouts 10 per visitor per
+  hour and 30 in all per minute (the owner gets an email when that is used up). Mistyped addresses don't count.
 
 - The front door (`gate.py`): at most 150 connections; when they're all taken the oldest one still sending its request
   makes room. A request must arrive within 10 seconds and 100 KB, an answer must be taken within a minute.
-- Made-up order ids: after 60 in a minute, only orders this server has met are looked up. Known limit: a visitor can still
-  fake their address in `X-Forwarded-For` until the proxy setting is measured on Render, so per-visitor limits are soft.
+- People who paid never wait behind people who didn't. An order the server knows to be paid (from Square's notice, or from the
+  sweep it starts with) goes straight on. An order whose checkout was opened here but isn't known to be paid is looked up
+  at most 20 at a time, and one we have never heard of waits for one of three turns; a made-up id keeps its turn for a
+  second, so guessing costs Square three requests a second at most. All of these together hold about half of the
+  150 connections, and no order gets more than 5 requests at a time or 120 an hour.
+- **Set `TRUSTED_PROXY_HOPS` before launch.** It says how many proxies in front of the server to believe in `X-Forwarded-For`;
+  measure it on Render. Without it anyone can invent a new address for every request, so the limits "per visitor" stop
+  nobody, and only the limits per order, per website and in all hold.
+- An address is only ever a real IP address (an IPv6 one counts by its /64); anything else a header says is ignored.
 
 ## Run the tests
 ```
