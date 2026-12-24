@@ -186,10 +186,10 @@ def test_report_from_fixture(fake_web, tmp_path):
     evd = f1_measure.measure("Acme Plumbing", ACME + "/", str(tmp_path))
     sc = ap.score(evd)
     md = ap.build_report("Acme Plumbing", ACME + "/", evd, sc, "2026-11-05", "acme-plumbing.test")
-    assert f"## YOUR SCORE: {sc['total']}/100 -- Grade {sc['grade']}" in md
-    assert "**Prepared for: Acme Plumbing | acme-plumbing.test | Audited 2026-11-05**" in md
+    assert f"## YOUR GRADE: {sc['grade']} ({sc['total']} out of 100)" in md
+    assert "**Prepared for: Acme Plumbing | acme-plumbing.test | Checked on 2026-11-05**" in md
     # failing checks appear as findings, ranked CRITICAL before MAJOR before MINOR
-    assert "Broken links or missing files" in md and "Oversized images" in md
-    assert md.index("-- MAJOR") < md.index("-- MINOR")
-    for cid, label, _ in ap.NOT_MEASURED:
-        assert f"- {cid} {label}" in md
+    assert "Some links or pictures are broken" in md and "Some pictures are too big" in md
+    assert md.index(" (Important)\n") < md.index(" (Small fix)\n")
+    for _, label, _ in ap.NOT_MEASURED:
+        assert f"- **{label}:** " in md

@@ -1,4 +1,4 @@
-/* Apex Forge Website Checkup — paid report page.
+/* Apex Forge Website Checkup: paid report page.
    All API data is rendered with textContent / text nodes only. */
 (function () {
   "use strict";
@@ -28,19 +28,53 @@
     return s;
   }
 
+  /* One plain sentence per grade (audit_pipeline.GRADE_LINES has the same ones). */
+  var GRADE_LINES = {
+    a: "Your website does well on almost everything we could check.",
+    b: "Your website is in good shape, with a few things to fix.",
+    c: "The basics are there, but several things need work.",
+    d: "Many things need work. Start with the first three below.",
+    f: "Most of what we checked needs work. Start with the first three below."
+  };
+  var SECTION_LINES = {
+    "Accessibility": "Can people with weak eyesight, or who can't use a mouse, use your website?",
+    "Security and email trust": "Is your website locked, and can others send email that pretends to be from you?"
+  };
+  var SEVERITY_LINE = "Urgent means: fix it this week. Important means: fix it this month. A small fix can wait until you have time.";
+
+  /* A "fix" text is the steps, then this mark, then one message to send as it is (audit_pipeline.ASK). */
+  var ASK = " Send this to your web person: ";
+
+  function splitFix(fix) {
+    var s = C.str(fix, 2000), i = s.indexOf(ASK);
+    return i < 0 ? { steps: s, ask: "" } : { steps: s.slice(0, i), ask: s.slice(i + ASK.length).trim().replace(/^"|"$/g, "") };
+  }
+
+  /* "About 2 to 4 hours" -> 240, to put quick jobs first. */
+  function effortMinutes(effort) {
+    var m = /(\d+)(?: to (\d+))? (minute|hour)/.exec(C.str(effort, 200));
+    return m ? Number(m[2] || m[1]) * (m[3] === "hour" ? 60 : 1) : 1000000;
+  }
+
+  /* The things to do first: the most important, and of those the quickest. Same rule as the PDF. */
+  function firstThings(list, n) {
+    return list.map(function (f, i) { return { f: f || {}, i: i }; }).sort(function (a, b) {
+      return C.severityLevel(a.f.severity) - C.severityLevel(b.f.severity) || effortMinutes(a.f.effort) - effortMinutes(b.f.effort) || a.i - b.i;
+    }).slice(0, n).map(function (x) { return x.f; });
+  }
+
   function findingCard(doc, f) {
     var el = C.el;
     f = f || {};
     var key = C.severityKey(f.severity);
     var card = el(doc, "article", { className: "finding sev-border-" + key });
     var head = el(doc, "div", {}, [C.severityBadge(doc, f.severity)]);
-    if (f.id !== undefined && f.id !== null && f.id !== "") {
-      head.appendChild(el(doc, "span", { className: "muted small", text: " Check " + C.str(f.id, 12) }));
-    }
     card.appendChild(head);
     card.appendChild(el(doc, "h3", { text: C.str(f.title, 300) }));
     var dl = el(doc, "dl");
-    [["What we measured", f.measured], ["Why it matters", f.why], ["How to fix it", f.fix], ["Effort", f.effort]]
+    var todo = splitFix(f.fix);
+    [["What we saw", f.measured], ["Why it matters", f.why], ["What to do", todo.steps],
+      ["Send this to your web person", todo.ask ? "\"" + todo.ask + "\"" : ""], ["Time", f.effort]]
       .forEach(function (pair) {
         if (pair[1] === undefined || pair[1] === null || pair[1] === "") return;
         dl.appendChild(el(doc, "dt", { text: pair[0] }));
@@ -55,37 +89,53 @@
     var el = C.el;
     var list = (Array.isArray(pages) ? pages : []).filter(function (x) { return x && typeof x === "object"; }).slice(0, 10);
     if (!list.length) return null;
-    var s = section(doc, "Pages checked (" + list.length + ")", "h-pages");
+    var s = section(doc, "More pages we checked (" + list.length + ")", "h-pages");
     s.appendChild(el(doc, "p", { className: "muted small", text:
-      "Each page was checked for the basics: page title, meta description, one main heading, image alt text, " +
-      "page language, mobile viewport, thin content, noindex, canonical link, and broken or redirecting pages. " +
-      "These pages are not part of the grade above." }));
+      "On each page we looked at ten basic things. Does it open, and may Google list it? Is there a title, a short text for Google, one headline, " +
+      "enough text and a main address? Do pictures have a description? Is it ready for phones, and does it say which language it is in? " +
+      "These pages are not part of the grade." }));
     list.forEach(function (pg) {
       var issues = (Array.isArray(pg.issues) ? pg.issues : []).filter(function (x) { return x && typeof x === "object"; });
-      var nm = (Array.isArray(pg.not_measured) ? pg.not_measured : []).filter(function (x) { return x !== null && x !== undefined && x !== ""; });
+      // [{id, label, reason}]: group the things that have the same reason
+      var nm = (Array.isArray(pg.not_measured) ? pg.not_measured : []).map(function (x) {
+        return x && typeof x === "object" ? { label: C.str(x.label, 120), reason: C.str(x.reason, 300) } : { label: C.str(x, 120), reason: "" };
+      }).filter(function (x) { return x.label; });
       var passed = C.num(pg.passed);
       var card = el(doc, "article", { className: "page-card" });
-      card.appendChild(el(doc, "h3", { text: C.str(pg.path || pg.url, 200) || "Page" }));
+      card.appendChild(el(doc, "h3", { text: C.str(pg.path || pg.url, 200).replace(/\s+/g, "%20") || "Page" }));
       if (pg.url && pg.url !== pg.path) card.appendChild(el(doc, "p", { className: "muted small", text: C.str(pg.url, 300) }));
-      if (pg.title) card.appendChild(el(doc, "p", { className: "small", text: "Page title: " + C.str(pg.title, 300) }));
+      if (pg.title) card.appendChild(el(doc, "p", { className: "small", text: "Its title: \"" + C.str(pg.title, 300).replace(/["\u201c\u201d]/g, "'") + "\"" }));
       if (issues.length) {
         var ul = el(doc, "ul", { className: "issues" });
         issues.slice(0, 30).forEach(function (it) {
+          var d = splitFix(it.detail);
           var body = el(doc, "span", {}, [el(doc, "strong", { text: C.str(it.title, 300) })]);
-          if (it.detail) body.appendChild(doc.createTextNode(" — " + C.str(it.detail, 600)));
+          if (d.steps) body.appendChild(doc.createTextNode(". " + d.steps));
+          if (d.ask) body.appendChild(el(doc, "span", { className: "ask small", text: ASK + "\"" + d.ask + "\"" }));
           ul.appendChild(el(doc, "li", {}, [C.severityBadge(doc, it.severity), body]));
         });
         card.appendChild(ul);
       } else {
-        card.appendChild(el(doc, "p", { text: nm.length ? "No problems found in what could be measured on this page." : "No problems found on this page." }));
+        card.appendChild(el(doc, "p", { text: passed ? "We found nothing to fix here." : "We could not check this page." }));
       }
       var counts = [];
-      if (passed !== null) counts.push(Math.round(passed) + " check" + (Math.round(passed) === 1 ? "" : "s") + " passed");
-      if (nm.length) counts.push("not measured: " + nm.slice(0, 12).map(function (x) { return C.str(x, 120); }).join(", "));
-      if (counts.length) card.appendChild(el(doc, "p", { className: "muted small", text: counts.join(" · ") }));
+      if (passed) counts.push(Math.round(passed) + (Math.round(passed) === 1 ? " thing is fine." : " things are fine."));
+      var reasons = [];
+      nm.slice(0, 12).forEach(function (x) { if (reasons.indexOf(x.reason) < 0) reasons.push(x.reason); });
+      reasons.forEach(function (why) {
+        counts.push("Not checked: " + nm.filter(function (x) { return x.reason === why; }).map(function (x) { return x.label; }).join(", ") +
+          (why ? ". The reason: " + why : "") + ".");
+      });
+      if (counts.length) card.appendChild(el(doc, "p", { className: "muted small", text: counts.join(" ") }));
       s.appendChild(card);
     });
     return s;
+  }
+
+  function limitedWhy(rep, data) {
+    var lim = (rep && rep.limited) || data.limited;
+    var why = lim && typeof lim === "object" ? C.str(lim.reason, 300).trim().replace(/[.]+$/, "") : "";
+    return why ? " The reason: " + why + "." : "";
   }
 
   /* Pure: build the full report node from a 200 response. */
@@ -108,14 +158,17 @@
     head.appendChild(el(doc, "div", { className: "report-meta" }, [
       C.gradeBadge(doc, data.grade),
       el(doc, "div", {}, [
-        el(doc, "p", { className: "score", text: "Score: " + C.scoreText(data.score) + (C.num(data.score) === null ? "" : "/100") }),
+        el(doc, "p", { className: "score", text: C.gradeKey(data.grade) ? "Your grade: " + C.str(data.grade, 3).trim().toUpperCase() +
+          (C.num(data.score) === null ? "" : " (" + C.scoreText(data.score) + " out of 100)") : "No grade this time" }),
+        el(doc, "p", { text: GRADE_LINES[C.gradeKey(data.grade)] || "We could not check enough of this website for a fair grade." + limitedWhy(rep, data) }),
         typeof data.final_url === "string" && data.final_url
           ? el(doc, "p", { className: "muted small", text: "Your address sent us on to " + C.str(data.final_url, 200) + ", so that is the page we checked." })
           : null,
-        when ? el(doc, "p", { className: "muted small", text: "Measured " + when + " from your live site." }) : null
+        el(doc, "p", { className: "muted small", text: "This was an automatic check" + (when ? " on " + when : "") + ". A computer looked at your website once, from one place. " +
+          "No person looked at it. Your website can look or act differently at another time or in another place." })
       ])
     ]));
-    head.appendChild(el(doc, "p", { className: "notice no-print", text: "Bookmark this page — your report link works for 30 days, or for as long as Monthly Monitoring is active. Lost it? Use Find my report at the bottom of any page." }));
+    head.appendChild(el(doc, "p", { className: "notice no-print", text: "Save this page as a bookmark. Your report link works for 30 days, or for as long as Monthly Monitoring is active. Lost it? Use Find my report at the bottom of any page." }));
     head.appendChild(el(doc, "div", { className: "btn-row no-print" }, [
       el(doc, "a", { className: "btn", href: pdfHref(cfg, data.pdf_url, orderId), text: "Download PDF", attrs: { rel: "noopener" } }),
       el(doc, "button", { className: "btn btn-secondary", text: "Print", attrs: { type: "button", "data-action": "print" } }),
@@ -123,16 +176,39 @@
     ]));
     root.appendChild(head);
 
+    // The things to do first, from everything we found
+    var everything = findings.slice();
+    sections.forEach(function (x) { if (Array.isArray(x.findings)) everything = everything.concat(x.findings); });
+    var first = firstThings(everything, 3);
+    var ts = section(doc, first.length > 1 ? "Do these " + first.length + " things first" : first.length ? "Do this first" : "Nothing to fix", "h-top");
+    if (first.length) {
+      var ol = el(doc, "ol");
+      first.forEach(function (f) {
+        var li = el(doc, "li", {}, [
+          C.severityBadge(doc, f.severity), " ",
+          el(doc, "strong", { text: C.str(f.title, 300) })
+        ]);
+        if (f.fix) li.appendChild(el(doc, "p", { text: splitFix(f.fix).steps }));
+        if (f.effort) li.appendChild(el(doc, "p", { className: "muted small", text: C.str(f.effort, 200) }));
+        ol.appendChild(li);
+      });
+      ts.appendChild(ol);
+      if (first.length > 1) ts.appendChild(el(doc, "p", { className: "muted small", text: "These are the most important ones, with the quickest first. You can read more about each one below." }));
+    } else {
+      ts.appendChild(el(doc, "p", { text: "We found nothing to fix in what we could check." }));
+    }
+    root.appendChild(ts);
+
     // Categories, then the separate sections (scored, but not part of the grade)
     categories = categories.concat(sections.map(function (x) { return { name: x.name, score: x.score, ungraded: true }; }));
     if (categories.length) {
-      var cs = section(doc, "Scores by category", "h-cats");
+      var cs = section(doc, "Score by area", "h-cats");
       var table = el(doc, "table");
       table.appendChild(el(doc, "thead", {}, [el(doc, "tr", {}, [
-        el(doc, "th", { text: "Category", attrs: { scope: "col" } }),
+        el(doc, "th", { text: "Area", attrs: { scope: "col" } }),
         el(doc, "th", { className: "num", text: "Score", attrs: { scope: "col" } }),
         el(doc, "th", { text: "", attrs: { scope: "col", "aria-hidden": "true" } }),
-        el(doc, "th", { className: "num", text: "Weight", attrs: { scope: "col" } })
+        el(doc, "th", { className: "num", text: "Part of grade", attrs: { scope: "col" } })
       ])]));
       var tbody = el(doc, "tbody");
       categories.forEach(function (c) {
@@ -145,7 +221,7 @@
         var w = C.num(c.weight);
         tbody.appendChild(el(doc, "tr", {}, [
           el(doc, "th", { text: C.str(c.name, 60), attrs: { scope: "row" } }),
-          el(doc, "td", { className: "num", text: s === null ? "not measured" : C.scoreText(c.score) + "/100" }),
+          el(doc, "td", { className: "num", text: s === null ? "not checked" : C.scoreText(c.score) + " of 100" }),
           el(doc, "td", {}, [bar]),
           el(doc, "td", { className: "num", text: c.ungraded ? "not in grade" : (w === null ? "" : Math.round(w) + "%") })
         ]));
@@ -155,29 +231,10 @@
       root.appendChild(cs);
     }
 
-    // Top 3 fixes
-    var ts = section(doc, "Top 3 fixes", "h-top");
-    if (findings.length) {
-      var ol = el(doc, "ol");
-      findings.slice(0, 3).forEach(function (f) {
-        f = f || {};
-        var li = el(doc, "li", {}, [
-          C.severityBadge(doc, f.severity), " ",
-          el(doc, "strong", { text: C.str(f.title, 300) })
-        ]);
-        if (f.fix) li.appendChild(el(doc, "p", { text: C.str(f.fix, 1000) }));
-        if (f.effort) li.appendChild(el(doc, "p", { className: "muted small", text: "Effort: " + C.str(f.effort, 200) }));
-        ol.appendChild(li);
-      });
-      ts.appendChild(ol);
-    } else {
-      ts.appendChild(el(doc, "p", { text: "No failing checks were found. Nice work." }));
-    }
-    root.appendChild(ts);
-
     // All findings
     if (findings.length) {
-      var fs = section(doc, "All findings (" + findings.length + ")", "h-all");
+      var fs = section(doc, "What to fix, most important first (" + findings.length + ")", "h-all");
+      fs.appendChild(el(doc, "p", { className: "muted", text: SEVERITY_LINE }));
       findings.forEach(function (f) { fs.appendChild(findingCard(doc, f)); });
       root.appendChild(fs);
     }
@@ -187,14 +244,15 @@
       var list = Array.isArray(sec.findings) ? sec.findings : [];
       var sn = C.str(sec.name, 60) || "More checks";
       var sc = C.num(sec.score);
-      var ss = section(doc, sn + (sc === null ? "" : " (" + C.scoreText(sec.score) + "/100)"), "h-sec-" + i);
-      ss.appendChild(el(doc, "p", { className: "muted small", text: "Scored on its own; not part of the grade above." }));
+      var ss = section(doc, sn + (sc === null ? "" : " (" + C.scoreText(sec.score) + " of 100)"), "h-sec-" + i);
+      ss.appendChild(el(doc, "p", { className: "muted small", text:
+        (Object.prototype.hasOwnProperty.call(SECTION_LINES, sn) ? SECTION_LINES[sn] + " " : "") + "This has its own score. It is not part of the grade." }));
       if (list.length) {
         list.forEach(function (f) { ss.appendChild(findingCard(doc, f)); });
       } else {
         ss.appendChild(el(doc, "p", { text: sc === null
-          ? "Nothing in this section could be measured this time; see Not measured below."
-          : "Nothing below the bar in what we could measure." }));
+          ? "We could check too little here this time. The reasons are in the last part of this report."
+          : "We found nothing to fix here." }));
       }
       root.appendChild(ss);
     });
@@ -204,33 +262,33 @@
     if (pagesSection) root.appendChild(pagesSection);
 
     // Passed
-    var ps = section(doc, "What passed (" + passed.length + ")", "h-pass");
+    var ps = section(doc, "What is already fine (" + passed.length + ")", "h-pass");
     if (passed.length) {
       var pl = el(doc, "ul", { className: "passed-list" });
       passed.forEach(function (p) {
         p = p || {};
         var li = el(doc, "li", {}, [el(doc, "strong", { text: C.str(p.title, 300) })]);
-        if (p.measured) li.appendChild(doc.createTextNode(" — " + C.str(p.measured, 500)));
+        if (p.measured) li.appendChild(doc.createTextNode(": " + C.str(p.measured, 900)));
         pl.appendChild(li);
       });
       ps.appendChild(pl);
     } else {
-      ps.appendChild(el(doc, "p", { text: "No checks passed this time." }));
+      ps.appendChild(el(doc, "p", { text: "Nothing passed this time." }));
     }
     root.appendChild(ps);
 
-    // Not measured
-    var ns = section(doc, "Not measured (" + notMeasured.length + ")", "h-nm");
+    // Not checked
+    var ns = section(doc, "What we could not check (" + notMeasured.length + ")", "h-nm");
     ns.appendChild(el(doc, "p", {
       className: "muted",
-      text: "These checks need a full browser render or access we don't have, so we list them instead of guessing."
+      text: "Nothing here counts against you. Where you can look for yourself, we say how."
     }));
     if (notMeasured.length) {
       var nl = el(doc, "ul", { className: "nm-list" });
       notMeasured.forEach(function (n) {
         n = n || {};
         var li = el(doc, "li", {}, [el(doc, "strong", { text: C.str(n.label, 300) })]);
-        if (n.reason) li.appendChild(doc.createTextNode(" — " + C.str(n.reason, 500)));
+        if (n.reason) li.appendChild(doc.createTextNode(": " + C.str(n.reason, 900)));
         nl.appendChild(li);
       });
       ns.appendChild(nl);
@@ -242,8 +300,8 @@
 
     root.appendChild(el(doc, "p", {
       className: "muted small",
-      text: "Every finding above is an automated measurement of your live site at the time shown. " +
-        "This is automated information, not professional advice, and it does not guarantee rankings or sales."
+      text: "The times we give are rough guesses. This report is automated information about your public website, not professional advice. " +
+        "It makes no promise about search rankings or sales."
     }));
     return root;
   }
@@ -285,7 +343,7 @@
     }
 
     if (!isValidOrderId(orderId)) {
-      showStatus("This link is missing its order reference. If you've paid, use Find my report with the email you paid with.", true, false);
+      showStatus("This link is not complete, so we can't tell which report it is for. If you have paid, use Find my report at the bottom of this page.", true, false);
       return;
     }
     // Keep a link that can be bookmarked: report.html?order_id=...
@@ -296,7 +354,7 @@
       }
     } catch (e) { /* ignore */ }
     if (!cfg.apiOk) {
-      showStatus("The report service isn't configured yet. Please try again later.", true, false);
+      showStatus("Reports aren't switched on yet. Please try again later.", true, false);
       return;
     }
 
@@ -310,7 +368,7 @@
       }, 60000, null)
         .then(function (r) {
           if (r.status === 200 && r.data && r.data.ok === true) {
-            showStatus("Refund issued. Square sends it back to the card or Cash App account you paid with; it can take a few business days to show.", false, false);
+            showStatus("Refund issued. Square sends it back to the card or Cash App account you paid with. It can take a few business days to show.", false, false);
             C.clear(out);
           } else {
             showStatus(C.errorText(r.data, "The refund didn't go through (code " + r.status + ")."), true, false);
@@ -324,7 +382,7 @@
 
     function load() {
       C.clear(out);
-      showStatus("Loading your report… if it's still being built this can take a minute or two.", false, true);
+      showStatus("Loading your report. If we are still checking your website, this can take a minute or two.", false, true);
       C.fetchJson(cfg.apiBase + "/api/report?order_id=" + encodeURIComponent(orderId), { method: "GET" },
         200000, function () { showStatus(C.WAKE_MESSAGE, false, true); }, 8000)
         .then(function (r) {
@@ -356,7 +414,7 @@
           }
         }, function (err) {
           showStatus(err && err.kind === "timeout"
-            ? "Your report is taking longer than expected. Please try again — your link still works."
+            ? "Your report is taking longer than usual. Please try again. Your link still works."
             : C.NETWORK_MESSAGE, true, false);
           actions([button("Try again", load, true)]);
         })
@@ -370,7 +428,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { isValidOrderId: isValidOrderId, orderIdFrom: orderIdFrom, renderReport: renderReport, renderPages: renderPages, pdfHref: pdfHref, findingCard: findingCard, init: init };
+    module.exports = { isValidOrderId: isValidOrderId, orderIdFrom: orderIdFrom, renderReport: renderReport, renderPages: renderPages, pdfHref: pdfHref, findingCard: findingCard, splitFix: splitFix, firstThings: firstThings, GRADE_LINES: GRADE_LINES, ASK: ASK, init: init };
   } else {
     init(document, window);
   }

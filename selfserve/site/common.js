@@ -5,9 +5,10 @@
   "use strict";
 
   var SEVERITIES = ["critical", "high", "medium", "low"];
-  /* the checker's own levels, mapped onto the page's colours */
+  /* the checker's own levels, mapped onto the page's colors, and the words an owner sees */
   var SEVERITY_ALIASES = { major: "high", minor: "medium" };
-  var WAKE_MESSAGE = "Waking up the checker — the first check of the hour can take up to a minute.";
+  var SEVERITY_WORDS = { critical: "Urgent", high: "Important", medium: "Small fix", low: "Small fix" };
+  var WAKE_MESSAGE = "The checker was asleep and is waking up. That can take about a minute.";
   var NETWORK_MESSAGE = "We couldn't reach the checker. Check your connection and try again in a moment.";
 
   function isHttpsUrl(value) {
@@ -293,6 +294,11 @@
     return SEVERITIES.indexOf(s) >= 0 ? s : "low";
   }
 
+  /* 0 is the most urgent */
+  function severityLevel(value) {
+    return SEVERITIES.indexOf(severityKey(value));
+  }
+
   function gradeKey(value) {
     var m = /^([A-Fa-f])[+-]?$/.exec(String(value || "").trim());
     return m ? m[1].toLowerCase() : "";
@@ -305,7 +311,7 @@
 
   function scoreText(value) {
     var n = num(value);
-    if (n === null) return "not measured";
+    if (n === null) return "not checked";
     return String(Math.max(0, Math.min(100, Math.round(n))));
   }
 
@@ -325,13 +331,13 @@
     return el(doc, "span", {
       className: "grade" + (key ? " grade-" + key : ""),
       text: key ? str(grade, 3).trim().toUpperCase() : "?",
-      attrs: { "aria-label": "Grade " + (key ? str(grade, 3).trim().toUpperCase() : "unknown") }
+      attrs: { role: "img", "aria-label": key ? "Grade " + str(grade, 3).trim().toUpperCase() : "No grade" }
     });
   }
 
   function severityBadge(doc, severity) {
     var key = severityKey(severity);
-    return el(doc, "span", { className: "sev sev-" + key, text: str(severity || key, 20) });
+    return el(doc, "span", { className: "sev sev-" + key, text: SEVERITY_WORDS[key] });
   }
 
   /* fetch JSON with a timeout. onSlow fires once after slowMs if still waiting.
@@ -393,6 +399,7 @@
     clear: clear,
     str: str,
     severityKey: severityKey,
+    severityLevel: severityLevel,
     gradeKey: gradeKey,
     num: num,
     scoreText: scoreText,

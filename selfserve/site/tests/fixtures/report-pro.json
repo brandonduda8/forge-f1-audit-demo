@@ -2,16 +2,16 @@
  "pdf_url": "/api/report.pdf?order_id=ORDabcdefghijkl",
  "report": {
   "categories": [{"name": "Speed", "score": 50, "weight": 25}, {"name": "Mobile", "score": 50, "weight": 20}],
-  "findings": [{"id": "1.1", "severity": "CRITICAL", "title": "Slow server response", "measured": "TTFB 1900ms", "why": "w", "fix": "Use faster hosting", "effort": "1 hour"}],
+  "findings": [{"id": "1.1", "severity": "CRITICAL", "title": "Your website is slow to answer", "measured": "Your website took 1.90 seconds to start answering.", "why": "w", "fix": "Ask your website host to turn on caching. Send this to your web person: \"Please turn on page caching.\"", "effort": "A job for your web person. About 2 to 4 hours."}],
   "sections": [
-    {"name": "Accessibility", "score": 60, "findings": [{"id": "7.1", "severity": "MAJOR", "title": "Images without alt text", "measured": "3 of 5 images", "why": "w", "fix": "Add alt text", "effort": "DIY, ~30 minutes"}]},
-    {"name": "Security and email trust", "score": 50, "findings": [{"id": "8.6", "severity": "MAJOR", "title": "No DMARC email record", "measured": "no DMARC record on roof.example", "why": "w", "fix": "Add a DMARC record", "effort": "DIY, ~15 minutes"}]}
+    {"name": "Accessibility", "score": 60, "findings": [{"id": "7.1", "severity": "MAJOR", "title": "Pictures have no description for blind visitors", "measured": "3 of 5 pictures on your homepage have no description (alt text).", "why": "w", "fix": "Click each picture and write a few words.", "effort": "You can do this yourself. About 30 minutes."}]},
+    {"name": "Security and email trust", "score": 50, "findings": [{"id": "8.6", "severity": "MAJOR", "title": "No rule against fake email in your name (DMARC)", "measured": "We found no rule against fake email for roof.example (DMARC).", "why": "w", "fix": "Ask your email provider to help you add a rule.", "effort": "You can do this yourself. About 15 minutes."}]}
   ],
-  "passed": [{"id": "2.1", "title": "Mobile viewport setting", "measured": "width=device-width"}],
-  "not_measured": [{"id": "1.2", "label": "Largest Contentful Paint (LCP)", "reason": "needs a browser render"}],
+  "passed": [{"id": "2.1", "title": "Ready for phones", "measured": "Your page fits itself to the width of a phone."}],
+  "not_measured": [{"id": "1.2", "label": "How soon the main part of the page shows", "reason": "That needs a real browser."}],
   "pages": [
     {"url": "https://roof.example/about", "path": "/about", "title": "About us", "passed": 8, "not_measured": [],
-     "issues": [{"id": "p.desc", "title": "No meta description", "severity": "MAJOR", "detail": "no meta description on this page"}]},
-    {"url": "https://roof.example/contact", "path": "/contact", "title": "Contact", "passed": 9, "issues": [], "not_measured": ["canonical link"]}
+     "issues": [{"id": "p.desc", "title": "No short text for Google", "severity": "MINOR", "detail": "Google picks some words from the page. Write one or two sentences. Send this to your web person: \"Please add a short text for Google to /about.\""}]},
+    {"url": "https://roof.example/contact", "path": "/contact", "title": "Contact", "passed": 9, "issues": [], "not_measured": [{"id": "thin_content", "label": "Enough text", "reason": "a contact page does its job with few words"}]}
   ]
  }}

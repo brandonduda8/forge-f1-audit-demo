@@ -28,6 +28,7 @@ Nothing here touches the grade: these results are reported beside it.
 """
 import re
 import time
+import unicodedata
 from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
@@ -50,16 +51,16 @@ REDIRECT_STATUS = (301, 302, 303, 307, 308)
 UNRESERVED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 CHECKS = [
-    ("status", "Page loads without an error or redirect"),
-    ("title", "Page title"),
-    ("meta_description", "Meta description"),
-    ("h1", "One main heading (H1)"),
-    ("alt_text", "Image alt text"),
-    ("lang", "Page language"),
-    ("viewport", "Mobile viewport"),
-    ("thin_content", "Enough text on the page"),
-    ("noindex", "Visible to search engines (no noindex)"),
-    ("canonical", "Canonical link"),
+    ("status", "The page opens"),
+    ("title", "Title"),
+    ("meta_description", "Short text for Google"),
+    ("h1", "One main headline"),
+    ("alt_text", "Picture descriptions"),
+    ("lang", "Language"),
+    ("viewport", "Ready for phones"),
+    ("thin_content", "Enough text"),
+    ("noindex", "Google may list it"),
+    ("canonical", "Main address of the page"),
 ]
 LABEL = dict(CHECKS)
 CONTENT_IDS = [cid for cid, _l in CHECKS if cid != "status"]
@@ -78,17 +79,54 @@ PAGE_EXT = {"", ".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".cf
 SRC_RANK = {"nav": 0, "page": 1, "sitemap": 2}
 LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 
-R_BUDGET = "the run reached its time or request limit before this page was checked"
-R_ROBOTS_FINAL = "the page redirects to an address robots.txt asks us not to visit, so it was not checked"
-R_BAD_REDIRECT = "the page redirects to an address that is not a valid web address, so it was not followed"
-R_HOPS = "the page redirects too many times to follow"
+R_BUDGET = "our checker hit its time or request limit before it got to this page"
+R_ROBOTS_FINAL = "the page sends visitors on to an address that your website asks robots not to visit (robots.txt)"
+R_BAD_REDIRECT = "the page sends visitors on to an address that is not a valid web address"
+R_HOPS = "the page sends visitors on too many times"
 
 
 def r_refused(status):
-    return f"the site refused our checker (HTTP {status}), so this page was not checked"
+    return f"your website refused our checker (HTTP {status})"
 
 
-R_BOT_CHECK = "the site refused our checker: it showed a bot-check page instead of this page"
+R_BOT_CHECK = "your website refused our checker and asked it to prove that it is human (bot-check page)"
+
+
+ASK = "Send this to your web person: "         # audit_pipeline and report.js split a text on this
+
+
+def quoted(s, n=80):
+    """Words from the website, to put between our quotation marks: they can't end the quote or hide anything."""
+    s = "".join(c for c in re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(s or "")[:2000]) if unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+    s = re.sub(r"[*`\[\]<>\\]", "", re.sub(r"[\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02]", "'", s))
+    for _twice in (1, 2):                             # taking one out can put another one together
+        s = re.sub(r"(?i)[a-z][\w+-]*\s*:\s*//+|\b(?:(?:javascript|vbscript|mailto)\s*:|data\s*:\s*\w+/|www\.)", "", s)
+    s = s.strip()
+    return s if len(s) <= n else s[:n - 3].rstrip() + "..."
+
+
+# why a page can't be judged from its code, for an owner (f1_read.limits finds out which one it is)
+LIMITS = {
+    "javascript": "the page is put together inside the visitor's browser (JavaScript), and our checker only sees an almost empty page",
+    "frame": "the page only shows another page inside a frame, and our checker can't look inside frames",
+    "pictures": "almost everything on the page is inside pictures, and our checker can't read words in pictures",
+    "forward": "this address only forwards visitors to another page, in a way our checker can't follow",
+}
+
+
+def plain_limit(limited):
+    """The same {"code", "reason"} with the reason in everyday words."""
+    return dict(limited, reason=LIMITS.get(limited.get("code"), limited.get("reason"))) if limited else limited
+
+
+def _here(path):
+    """A path from the website inside one of our sentences: plain address text, or no address at all."""
+    path = str(path or "/")
+    return path if len(path) <= 80 and re.fullmatch(r"[\w/.,;:@!$&'()+=?%~-]+", path) and "__" not in path else "one of our pages"
+
+
+def _todo(seen, steps, ask):
+    return f'{seen} {steps} {ASK}"{ask}"'
 
 
 def _clean(s, n=120):
@@ -307,7 +345,7 @@ def choose_pages(home_url, links, locs, rules=None, max_pages=MAX_PAGES):
 # ---------------------------------------------------------------- checking one page
 
 def _issue(cid, title, severity, detail):
-    return {"id": cid, "title": title, "severity": severity, "detail": _clean(detail, 300)}
+    return {"id": cid, "title": title, "severity": severity, "detail": _clean(detail, 900)}
 
 
 def _nm(cid, reason):
@@ -362,30 +400,37 @@ def check_content(url, resp, soup, home):
         nonlocal passed
         passed += 1
 
+    here_ = _here(urlparse(url).path)
     title = _clean(rd.page_title(soup), 300)
     if not title:
-        issues.append(_issue("title", "Page has no title", "MAJOR",
-                             "no <title> text; Google shows a title it makes up, or the bare address"))
+        issues.append(_issue("title", "This page has no title", "MAJOR", _todo(
+            "Google makes up a title, or shows the bare address.", "Open the page settings and write a title of 30 to 60 characters.",
+            f"Please add a title to {here_} (title tag).")))
     elif home.get("title") and title.lower() == home["title"].lower():
-        issues.append(_issue("title", "Same title as the homepage", "MINOR",
-                             f'title "{title[:80]}" is the homepage\'s title, so Google can\'t tell the pages apart'))
+        issues.append(_issue("title", "Same title as the homepage", "MINOR", _todo(
+            f'Its title is "{quoted(title)}", just like your homepage. Google can\'t tell the two apart.', "Give this page a title of its own.",
+            f"Please give {here_} its own title (title tag).")))
     elif len(title) > TITLE_MAX:
-        issues.append(_issue("title", "Title too long", "MINOR",
-                             f'title is {len(title)} characters (over {TITLE_MAX}); Google cuts it off'))
+        issues.append(_issue("title", "The title is too long", "MINOR", _todo(
+            f"It is {len(title)} characters long. Google often cuts titles off after about 60.", "Put the most important words first and make it shorter.",
+            f"Please shorten the title of {here_} to 60 characters or less (title tag).")))
     else:
         ok()
 
     md = _meta(soup, "description")
     desc = _clean(md.get("content") if md else "", 400)
     if not desc:
-        issues.append(_issue("meta_description", "No meta description", "MINOR",
-                             "no meta description; Google picks text from the page for the listing"))
+        issues.append(_issue("meta_description", "No short text for Google", "MINOR", _todo(
+            "Google picks some words from the page to show under your link.", "Open the page settings and write one or two sentences about this page.",
+            f"Please add a short text for Google to {here_} (meta description, 120 to 155 characters).")))
     elif home.get("description") and desc.lower() == home["description"].lower():
-        issues.append(_issue("meta_description", "Same meta description as the homepage", "MINOR",
-                             "the description is copied from the homepage"))
+        issues.append(_issue("meta_description", "Same short text for Google as the homepage", "MINOR", _todo(
+            "It is a copy of the text on your homepage.", "Write one or two sentences that are only about this page.",
+            f"Please give {here_} its own short text for Google (meta description).")))
     elif len(desc) > DESC_MAX:
-        issues.append(_issue("meta_description", "Meta description too long", "MINOR",
-                             f"{len(desc)} characters (over {DESC_MAX}); Google cuts it off"))
+        issues.append(_issue("meta_description", "The short text for Google is too long", "MINOR", _todo(
+            f"It is {len(desc)} characters long. Google may cut it off after about 155.", "Make it shorter, with the most important words first.",
+            f"Please shorten the text for Google on {here_} to 155 characters (meta description).")))
     else:
         ok()
 
@@ -393,60 +438,73 @@ def check_content(url, resp, soup, home):
     if len(h1s) == 1:
         ok()
     elif not h1s:
-        issues.append(_issue("h1", "No main heading (H1)", "MAJOR", "the page has no H1 heading"))
+        issues.append(_issue("h1", "No main headline", "MAJOR", _todo(
+            "Visitors and Google use the main headline to see what a page is about.", "Add one at the top, in the largest heading style of your editor.",
+            f"Please give {here_} one main headline (H1).")))
     else:
-        issues.append(_issue("h1", "More than one main heading (H1)", "MINOR", f"{len(h1s)} different H1 headings; one makes the page's subject clearest"))
+        issues.append(_issue("h1", "More than one main headline", "MINOR", _todo(
+            f"This page has {len(h1s)} of them. One makes it clearest what the page is about.", "Keep the best one and set the others to the second heading style.",
+            f"Please keep one main headline on {here_} and make the others second-level headings (one H1, the rest H2).")))
 
     a = f1_trust.alt_text(soup)
     if not a["n_images"]:
-        nm.append(_nm("alt_text", "no images on this page"))
+        nm.append(_nm("alt_text", "there are no pictures on this page"))
     elif a["missing_alt"] == 0:
         ok()
     else:
         sev = "MAJOR" if a["missing_alt"] > 0.2 * a["n_images"] else "MINOR"
-        issues.append(_issue("alt_text", "Images missing alt text", sev,
-                             f"{a['missing_alt']} of {a['n_images']} images have no alt text"))
+        issues.append(_issue("alt_text", "Pictures have no description for blind visitors", sev, _todo(
+            f"{a['missing_alt']} of {a['n_images']} pictures have none (alt text).", "Click each picture in your editor and write a few words about what it shows.",
+            f"Please add a short description to every picture on {here_} (alt text).")))
 
     lg = f1_trust.page_lang(soup)
     if lg["valid"]:
         ok()
     else:
-        issues.append(_issue("lang", "Page language not set", "MINOR",
-                             "no valid lang attribute on the html tag" + (f' (found "{lg["lang"]}")' if lg["lang"] else "")))
+        found = f' It says "{quoted(lg["lang"], 20)}", and that is not a valid code.' if lg["lang"] else ""
+        issues.append(_issue("lang", "The page doesn't say which language it is in", "MINOR", _todo(
+            "Software that reads pages aloud needs this to say the words right." + found, "Look for a language setting in your site builder.",
+            f"Please set the language of {here_} (lang attribute on the html tag).")))
 
     good, wrong = rd.viewport(soup)
     if good:
         ok()
     else:
-        issues.append(_issue("viewport", "Not set up for phones", "MAJOR", wrong))
+        issues.append(_issue("viewport", "Not set up for phones", "MAJOR", _todo(
+            wrong[:1].upper() + wrong[1:] + ".", "Look for a mobile setting in your site builder and turn it on.",
+            f"Please make {here_} fit phone screens (viewport tag: width=device-width, initial-scale=1).")))
 
     short = _short_by_design(url)
     if short:
-        nm.append(_nm("thin_content", f"not applied to {short.rstrip('s')} pages, which are short by design"))
+        nm.append(_nm("thin_content", f"a {short.rstrip('s')} page does its job with few words"))
     else:
         n = word_count(soup)
         if n >= THIN_WORDS:
             ok()
         else:
-            issues.append(_issue("thin_content", "Thin content", "MINOR",
-                                 f"about {n} words of text outside the menu, header and footer (bar: {THIN_WORDS})"))
+            issues.append(_issue("thin_content", "Very little text", "MINOR", _todo(
+                f"We counted about {n} words, without the menu and the bottom of the page. We look for {THIN_WORDS}.",
+                "Add what people ask you about this topic, in your own words.",
+                f"Please add more text to {here_}. We will send you the words.")))
 
     robots_meta = " ".join(str(m.get("content", "")) for m in soup.find_all("meta")
                            if str(m.get("name", "")).strip().lower() in ("robots", "googlebot")).lower()
     in_page = re.search(r"\b(noindex|none)\b", robots_meta) is not None
     if in_page or header_noindex(resp):
-        where = "a robots meta tag" if in_page else "the X-Robots-Tag header"
-        issues.append(_issue("noindex", "Hidden from search engines (noindex)", "MAJOR",
-                             f"{where} tells Google not to list this page; remove it if the page should be found"))
+        where = "noindex tag" if in_page else "X-Robots-Tag header"
+        issues.append(_issue("noindex", "This page tells Google to stay away", "MAJOR", _todo(
+            f"A setting asks Google not to list it ({where}).", "If people should find this page, turn that off in the page settings.",
+            f"Please let Google list {here_} again (remove the {where}).")))
     else:
         ok()
 
     canon = [l for l in soup.find_all("link", href=True)
              if "canonical" in [str(x).lower() for x in (l.get("rel") or [])]]
+    fix_it = "This is a small change for your web person."
     if not canon:
-        issues.append(_issue("canonical", "No canonical link", "MINOR",
-                             "no rel=canonical link; Google may treat copies of this page (with tracking tags, "
-                             "with or without www) as separate pages"))
+        issues.append(_issue("canonical", "The page doesn't name its main address", "MINOR", _todo(
+            "The same page can often be opened at more than one address. Without a main address, Google may see copies.", fix_it,
+            f"Please add the main address to the code of {here_} (canonical link).")))
     else:
         here = resp.url or url
         try:
@@ -455,17 +513,21 @@ def check_content(url, resp, soup, home):
         except ValueError:
             target = target_host = None
         if len(canon) > 1:
-            issues.append(_issue("canonical", "More than one canonical link", "MINOR",
-                                 f"{len(canon)} rel=canonical links; Google may ignore them all"))
+            issues.append(_issue("canonical", "The page names more than one main address", "MINOR", _todo(
+                f"It names {len(canon)} of them, so Google may ignore them all.", fix_it,
+                f"Please leave one main address in the code of {here_} (canonical link).")))
         elif target is None:
-            issues.append(_issue("canonical", "Canonical link is not a valid address", "MINOR",
-                                 "the rel=canonical link is not a valid web address, so Google ignores it"))
+            issues.append(_issue("canonical", "The page's main address is not a valid address", "MINOR", _todo(
+                "Google ignores an address that can't exist.", fix_it,
+                f"Please correct the main address in the code of {here_} (canonical link).")))
         elif not _same_host((target_host or "").lower(), (urlparse(here).hostname or "").lower()):
-            issues.append(_issue("canonical", "Canonical link points to another site", "MAJOR",
-                                 f"canonical is {target[:120]}; Google may list that address instead of this page"))
+            issues.append(_issue("canonical", "The page names another website as its main address", "MAJOR", _todo(
+                f'It names "{quoted(target_host, 60)}". Google may list that website instead of this page.', fix_it,
+                f"Please correct the main address in the code of {here_} so that it is our own (canonical link).")))
         elif page_key(target) != page_key(here):
-            issues.append(_issue("canonical", "Canonical link points to a different page", "MAJOR",
-                                 f"canonical is {urlparse(target).path or '/'}; Google may skip this page"))
+            issues.append(_issue("canonical", "The page names a different page as its main address", "MAJOR", _todo(
+                f'It names "{quoted(urlparse(target).path or "/", 60)}". Google may leave this page out.', fix_it,
+                f"Please correct the main address in the code of {here_} (canonical link).")))
         else:
             ok()
     return issues, passed, nm, title
@@ -476,18 +538,19 @@ def _classify(e):
     if "BUDGET" in s or "BudgetExceeded" in s:
         return R_BUDGET, True
     if "BLOCKED" in s or "Blocked" in s:
-        return "the page redirects to an address that is not a public website, so it was not fetched", False
+        return "the page sends visitors on to an address that is not a public website", False
     if "TooLarge" in s or "larger than" in s:
-        return "the page is too large to check", False
+        return "the page is too big for our checker", False
     if "TooManyRedirects" in s:
-        return "the page redirects too many times to follow", False
-    return "the page could not be loaded in this run", False
+        return "the page sends visitors on too many times", False
+    return "the page did not load this time", False
 
 
 def check_page(url, resp, home):
     """One page dict from a response (redirects already followed)."""
     page = {"url": url, "path": urlparse(url).path or "/", "title": "", "issues": [], "passed": 0,
             "not_measured": []}
+    this = _here(page["path"])
     status = resp.status_code
     final = resp.url or url
     hops = len(getattr(resp, "history", None) or [])
@@ -495,42 +558,43 @@ def check_page(url, resp, home):
         # 401, 403, 429, 5xx...: the site turned our checker away; that says nothing about the page
         return unmeasured_page(url, r_refused(status))
     if status >= 400:
-        page["issues"].append(_issue("status", f"Page is broken (HTTP {status})", "CRITICAL",
-                                     f"a link to {page['path']} on your site leads to an error page"))
-        page["not_measured"] = [_nm(cid, "the page answered with an error, so its content was not checked")
+        page["issues"].append(_issue("status", f"This page is missing (error {status})", "CRITICAL", _todo(
+            f"A link to {this} on your website leads to an error. People who click it are stuck.", "Put the page back, or change the link.",
+            f"Please put {this} back or fix the links to it (HTTP {status}).")))
+        page["not_measured"] = [_nm(cid, "the page is missing")
                                 for cid in CONTENT_IDS]
         return page
     off_site = _origin(final) != _origin(url)
     if hops:
         dest = final[:120] if off_site else (urlparse(final).path or "/")
-        page["issues"].append(_issue("status", "Page redirects", "MINOR",
-                                     f"{page['path']} redirects to {dest} ({hops} hop(s)); "
-                                     "link straight to the final address"))
+        page["issues"].append(_issue("status", "This address sends people on to another one", "MINOR", _todo(
+            f'{this} sends visitors on to "{quoted(dest, 80)}". That costs a little time.', "Change the link so that it goes straight there.",
+            f"Please update our links to {this} so that they go straight to the final address (redirect).")))
     else:
         page["passed"] += 1
     if off_site:
-        page["not_measured"] = [_nm(cid, "the page redirects to another site or address, which this check "
-                                         "does not cover")
+        page["not_measured"] = [_nm(cid, "the page sends visitors on to another website")
                                 for cid in CONTENT_IDS]
         return page
     ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type", "")).lower()
     if ctype and "html" not in ctype:
-        page["not_measured"] = [_nm(cid, f"not a web page ({ctype.split(';')[0][:40]})") for cid in CONTENT_IDS]
+        page["not_measured"] = [_nm(cid, f"it is a file, not a web page ({quoted(ctype.split(';')[0], 40)})") for cid in CONTENT_IDS]
         return page
     soup = page_soup(resp)
     if rd.is_bot_check(soup, resp.text):
         return unmeasured_page(url, R_BOT_CHECK)
     if rd.says_not_found(soup):
         page["passed"] = 0
-        page["issues"] = [_issue("status", "Page says it can't be found", "CRITICAL",
-                                 f"a link to {page['path']} on your site opens a \"page not found\" page")]
-        page["not_measured"] = [_nm(cid, "the page says it can't be found, so its content was not checked")
+        page["issues"] = [_issue("status", "This page says it can't be found", "CRITICAL", _todo(
+            f'A link to {this} on your website opens a "page not found" page. People who click it are stuck.', "Put the page back, or change the link.",
+            f"Please put {this} back or fix the links to it."))]
+        page["not_measured"] = [_nm(cid, "the page says it can't be found")
                                 for cid in CONTENT_IDS]
         return page
     limited = rd.limits(soup, rd.PageText(soup.body or soup))
     if limited:
         page["title"] = _clean(rd.page_title(soup))
-        page["not_measured"] = [_nm(cid, limited["reason"]) for cid in CONTENT_IDS]
+        page["not_measured"] = [_nm(cid, plain_limit(limited)["reason"]) for cid in CONTENT_IDS]
         return page
     issues, passed, nm, title = check_content(url, resp, soup, home)
     page["issues"] += issues
@@ -590,7 +654,7 @@ def fetch_page(req, url, cache, ua, rules, origin):
         return r, None, False
     silent = getattr(req, "silent", None) or {}
     if url in silent:                        # it did not answer a moment ago: don't make it wait again
-        return None, f"the page could not be opened: {silent[url]}", False
+        return None, f"the page did not open: {silent[url]}", False
     history, cur = [], url
     for _hop in range(MAX_HOPS + 1):
         if history:
@@ -664,11 +728,11 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
             elif 400 <= rr.status_code < 500:
                 rules = []
             else:
-                robots_why = (f"robots.txt answered with an error (HTTP {rr.status_code}), "
-                              "so other pages were not fetched")
+                robots_why = ("the file with your rules for robots gave an error, so we did not open other pages "
+                              f"(robots.txt, HTTP {rr.status_code})")
         except Exception as e:     # noqa: BLE001 - every failure becomes "not measured"
             reason, budget = _classify(e)
-            robots_why = reason if budget else "robots.txt could not be read, so other pages were not fetched"
+            robots_why = reason if budget else "we could not read your rules for robots, so we did not open other pages (robots.txt)"
 
     # the sitemap: /sitemap.xml, or the first same-site Sitemap: line in robots.txt
     locs = []
@@ -713,7 +777,7 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
         st["pages"] = [unmeasured_page(u, robots_why) for u in st["selected"]]
         return st
     if not st["selected"]:
-        st["note"] = "no other pages on the same site were found in the homepage links or the sitemap"
+        st["note"] = "we found no other pages in the links on your homepage or in your list of pages (sitemap)"
         return st
 
     stopped = None
