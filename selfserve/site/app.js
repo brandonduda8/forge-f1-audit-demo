@@ -333,7 +333,7 @@
           }
         }, function (err) {
           if (err && err.kind === "timeout") {
-            showStatus("The check took too long. The checker may still be waking up. Please try again.", true, false);
+            showStatus("The check took too long. Please try again in a minute.", true, false);
           } else {
             showStatus(C.NETWORK_MESSAGE, true, false);
           }

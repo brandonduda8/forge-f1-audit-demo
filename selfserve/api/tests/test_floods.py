@@ -436,6 +436,11 @@ def test_a_slow_square_does_not_let_checkouts_take_every_seat(web, sq, monkeypat
     assert got.count(200) == server.CHECKOUTS_AT_ONCE
 
 
+def test_a_mistyped_address_costs_the_visitor_no_free_check(web, monkeypatch):
+    assert [call(base(web), "/api/check", {"url": "not an address"})[0] for _ in range(8)] == [400] * 8
+    assert call(base(web), "/api/check", {"url": "fine.example"})[0] == 200
+
+
 def test_one_made_up_id_is_looked_up_once(web, monkeypatch):
     asked = []
     real = pay._request

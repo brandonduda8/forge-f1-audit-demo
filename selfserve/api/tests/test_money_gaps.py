@@ -931,7 +931,7 @@ def test_waiting_for_one_report_has_an_end(sq, site, monkeypatch):
     ("/api/dashboard?order_id=" + oid("NOBODY"), None, "order-ip"),
     ("/api/cancel", {"order_id": oid("NOBODY")}, "order-ip"),
     ("/api/refund", {"order_id": oid("NOBODY")}, "order-ip"),
-    ("/api/check", {"url": "nope"}, "free-ip"),
+    ("/api/check", {"url": "bobs-roofing.example"}, "free-ip"),
     ("/api/find", {"email": "a@b.example", "website": "b.example"}, "find-ip"),
     ("/api/checkout", {"url": "bobs-roofing.example"}, "checkout-ip")])
 def test_every_visitor_limit_is_per_visitor(sq, site, api, monkeypatch, path, body, bucket):

@@ -15,7 +15,7 @@ def s(cid, value):
     return ap.score({"checks": {cid: {"value": value, "method": "m"}}})["check_scores"][cid]
 
 
-@pytest.mark.parametrize("ms,want", [(0, 1), (599, 1), (600, 0.5), (1499, 0.5), (1500, 0), (4000, 0)])
+@pytest.mark.parametrize("ms,want", [(0, 1), (799, 1), (800, 0.5), (1499, 0.5), (1500, 0), (4000, 0)])
 def test_ttfb_thresholds(ms, want):
     assert s("1.1", ms)["score"] == want
 

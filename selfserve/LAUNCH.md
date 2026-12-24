@@ -13,6 +13,11 @@ only you (Brandon) can do, in order. The practice round comes first, so no real 
 
 **Merge.** On `forge-f1-audit-demo`, merge pull requests **#9 to #18, in that order, all together**: each one builds on the one
 before it, so stop only after the last. If there are newer ones with higher numbers for the same work, they follow in order too.
+For each one, from the lowest number up:
+1. Open it and press **Ready for review** (they are drafts, and a draft can't be merged).
+2. Look at the line under the title: it must say that it wants to merge **into `main`**. If it names another branch, press **Edit** next to the title
+   and choose `main` as the base. Otherwise the change goes into the branch before it and never reaches `main`.
+3. Wait until its checks are green, press **Merge pull request** (the kind called *Create a merge commit*), and confirm.
 
 **Protect.** From then on, nothing should reach `main` with a failing test: Render puts what is on `main` live.
 1. GitHub → the repository → **Settings → Branches** → **Add classic branch protection rule** (on older pages: *Add rule*).
@@ -160,7 +165,7 @@ the refund with a website that can't be checked:
 | Press **Refund me automatically**, without waiting | "Refund issued." | Press it once more. Then look at the API's Logs |
 | Look in Square | The payment is refunded in full (it may say *pending* for a while) | |
 | Reload the report page | "This payment was refunded, so this report link no longer works." | |
-| Look at your inbox | No email from us about this one. (Had you waited about 12 minutes, you would have got *We couldn't finish the check of nosuchsite.invalid yet*, with the same link) | |
+| Look at your inbox | No email from us about this one. (Had you waited about 15 minutes, you would have got *We couldn't finish the check of nosuchsite.invalid yet*, with the same link) | |
 
 **Purchase A again: a refund by your own hand.** In Square, open the payment and press **Issue refund** for the full amount. Within ten minutes the
 report link of purchase A says that it was refunded. This is how you give money back to someone who has their report (`RUNBOOK.md`, "If a buyer

@@ -22,7 +22,7 @@ sentence. `notes` holds what isn't broken but good to know, like "Practice mode"
 | `payments` | Square doesn't answer our server with your token | Look at Square's status page. If Square is fine, the token or location id in Render is wrong or was replaced: copy them again (`SQUARE-KIT.md`, step 2) |
 | `notices` | Someone bought something, and Square's payment notice about it never came or was signed with another key than the one in Render. Reports then start late | In Square's Developer Console, look at the webhook subscription: is it there, and switched on? Copy its signature key and its exact address into Render again (`SQUARE-KIT.md`, step 5). It turns `true` with the next notice that is right. (False notices from strangers don't cause this: only a real sale does) |
 | `emails` | Your mail provider doesn't take our emails. Buying is switched off until it does | Sign in at the provider: is the plan's daily limit used up, the key deleted, the sender still verified? Then check the `SMTP_` settings in Render |
-| `storage` | Finished reports can't be saved. Buying is switched off until they can | Sign in at the storage provider: is the bucket still there, the key still valid, the account in good standing? Then check the `S3_` settings in Render |
+| `storage` | Finished reports can't be saved. Buying is switched off until they can. While it lasts you may get this email each time the server wakes up: it keeps its notes in the same storage | Sign in at the storage provider: is the bucket still there, the key still valid, the account in good standing? Then check the `S3_` settings in Render |
 | `checker` | A test check of your own website failed | Open your website. If it loads, press **Manual Deploy** on the API in Render, then look again |
 | `pdf` | The PDF can't be made; the report page still works | Manual Deploy on the API. If it stays, the last change broke it: go back one version (below) |
 | `owed` | Someone paid more than two hours ago and has neither a report, an email nor a refund | The server keeps trying. Look at the other parts first: one of them is usually the cause. If all others are `true`, find the payment in Square and refund it there. If you gave the money back some other way, mark the order as completed in Square: the server then leaves it alone |
@@ -61,7 +61,7 @@ You need your GitHub, Render, Square, mail and storage sign-ins. Nothing else.
    | Paid, no report yet | a minute or two (one check at a time, new buyers first) |
    | Paid seconds before the old server died | about 3 minutes after the payment |
    | A refund that had begun | 3 to 6 minutes |
-   | A website we can't check | the buyer gets the email with the refund link after about 12 minutes and three tries |
+   | A website we can't check | the buyer gets the email with the refund link after about 15 minutes and three tries |
    | An email the old server was just sending | about 5 minutes |
 
 What you get back: every sale, every finished report exactly as it was, every refund, every subscription and its monthly rhythm.

@@ -70,6 +70,7 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
   paid) that no good notice followed within 15 minutes, or when a notice about such a sale is signed with another key. A stranger would have to buy something to cause that.
 - The server looks at itself every 30 minutes and mails the owner after two bad looks at least a minute apart, and once more when it's over. What it told, it notes in the
   storage, so a restart (a free server is restarted every time it wakes up) neither repeats nor forgets it.
+  Only while the storage itself is down can't it keep that note: then every start of the server may tell the owner again.
 - One buyer, one email, also when two servers run at once: the server that is about to send writes its name on the
   Square order first (`apex_mailing`). If it dies before the email is out, the next one takes over five minutes later.
 - Rate limits: free check 5 per visitor and 3 per website per hour, 20 in all per ten minutes; checkouts 10 per visitor per

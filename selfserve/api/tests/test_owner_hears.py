@@ -392,6 +392,69 @@ def test_half_a_refund_never_opens_the_report_again(sq, site, mail, api, tmp_pat
     assert server.sweep()["refund"] == 1 and all_back(sq, o) == FULL                         # Square changed its mind: the rest follows
 
 
+def test_the_last_part_turned_down_after_an_earlier_part_went_back(sq, site, mail, api):       # noqa: F811
+    """$10 went back some time ago and the other $19 is refused now. "No money has moved" would be untrue."""
+    o = bought(sq, "LASTPART", 1000)
+    pay_part(sq, o, 1900)
+    sq.add_refund(sq.payments["PAY" + o[-20:]], {"amount": 1000, "currency": "USD"}, "COMPLETED")
+    site.up = False
+    report(api, o)
+    sq.decline_refunds = True
+    code, body = refund(api, o)
+    assert code == 502 and "by hand" in body["error"] and all_back(sq, o) == 1000
+    assert owner_hears(mail, "A part of a refund has to be made by hand.")
+    site.up = True
+    assert report(api, o)[0] == 422                               # and the report stays closed
+
+
+def test_a_part_square_will_not_show_is_not_a_part_that_is_missing(sq, site, mail, api):     # noqa: F811
+    o = bought(sq, "HIDDENPART", 1000)
+    other = pay_part(sq, o, 1900)
+    sq.fail_paths["/v2/payments/" + other["id"]] = 403
+    assert report(api, o)[0] == 503                               # "try again", not "you paid too little"
+    sq.fail_paths.clear()
+    assert report(api, o)[0] == 200
+
+
+def test_a_payment_for_another_order_pays_nothing_here(sq, site, mail, api):                 # noqa: F811
+    o, rich = bought(sq, "BORROWER", 1000), bought(sq, "RICH")
+    sq.orders[o]["tenders"] = [{"id": "T", "payment_id": "PAY" + rich[-20:]}]
+    assert report(api, o)[0] == 402 and report(api, rich)[0] == 200
+
+
+def test_two_currencies_never_add_up(sq, site, mail, api):                                   # noqa: F811
+    o = bought(sq, "MIXED", 1000)
+    pay_part(sq, o, 1900)["amount_money"]["currency"] = "CAD"
+    assert report(api, o)[0] == 402
+    o = bought(sq, "MIXED2", 1000)
+    pay_part(sq, o, 1900)
+    sq.payments["PAY" + o[-20:]]["amount_money"]["currency"] = "CAD"
+    assert report(api, o)[0] == 402
+
+
+def test_paid_too_much_is_told_even_after_a_small_refund(sq, site, mail, api):               # noqa: F811
+    o = bought(sq, "TWICELESS")
+    sq.add_refund(pay_part(sq, o, FULL), {"amount": 500, "currency": "USD"}, "COMPLETED")
+    server.sweep()
+    assert owner_hears(mail, "Someone paid more than the price.")
+
+
+@pytest.mark.parametrize("plan", ["checkup", "monitor"])
+def test_the_email_about_a_failed_check_lets_people_cancel(plan):
+    """The terms promise it: every email leads to the dashboard, and a monthly plan's terms come by email."""
+    _, body = server.mailer.compose("check_trouble", "a@b.example", order_id="ORDERORDER12", site="a.example", plan=plan,
+                                    terms={"first_cents": 2900, "cents": 2900})
+    assert "/dashboard.html?order_id=ORDERORDER12" in body and ("$29 a month" in body) is (plan == "monitor")
+
+
+def test_a_buyer_of_the_monthly_plan_gets_its_terms_when_the_check_fails(sq, site, mail, monkeypatch):      # noqa: F811
+    o = sold(sq, "MONTHLYDOWN")
+    monkeypatch.setattr(server, "plan_of", lambda sess: "monitor")
+    monkeypatch.setattr(server, "monitor_terms", lambda: {"first_cents": 2900, "cents": 2900})
+    assert server.send_check_trouble(o) is True and wait_for(lambda: to(mail, "buyer@example.com"))
+    assert "$29 a month" in [m for m in mail if m["To"] == "buyer@example.com"][0].get_content()
+
+
 def test_when_square_turns_down_the_first_part_no_money_moved_and_the_report_is_possible(sq, site, mail, api):    # noqa: F811,E501
     o = bought(sq, "NOPART", 1000)
     pay_part(sq, o, 1900)

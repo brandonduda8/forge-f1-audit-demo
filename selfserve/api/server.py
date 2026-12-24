@@ -1487,7 +1487,9 @@ def send_check_trouble(order_id):
                 return False
             if claim == "sent" or (claim == "closed" and vault.noted("mailed", order_id)):
                 return True
-            if not _went_out(key, mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"]))):
+            plan = plan_of(sess)
+            if not _went_out(key, mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"]), plan=plan,
+                                              terms=monitor_terms() if plan == "monitor" else None)):
                 if mailer.refused(to):       # don't wait hours for the next check to find out that it stays a no
                     jobs.later("trouble:" + order_id, lambda: send_check_trouble(order_id), TROUBLE_RETRIES, lane="mail")
                 return False
@@ -2268,12 +2270,12 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             return self._send(400, {"ok": False, "error": "bad request"})
         if p.path == "/api/check":
             url = str(body.get("url") or "")
-            if not allow("free-ip", client_ip(self)):
-                return self._send(429, {"ok": False, "error": "You've run several free checks this hour. Try again later."})
             try:
                 host = site_key(clean_address(url))
-            except ValueError as e:              # mistyped: that takes nobody else's turn
+            except ValueError as e:              # mistyped: that costs nobody a turn, the visitor included
                 return self._send(400, {"ok": False, "error": str(e)})
+            if not allow("free-ip", client_ip(self)):
+                return self._send(429, {"ok": False, "error": "You've run several free checks this hour. Try again later."})
             if not allow("free-host", host):
                 return self._send(429, {"ok": False, "error": "That website was checked several times this hour. Try again later."})
             if not allow("free-all", "*"):

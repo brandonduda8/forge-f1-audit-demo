@@ -175,9 +175,14 @@ def compose(kind, to, *, order_id=None, site=None, plan="checkup", grade=None, s
             "refund:",
             report,
             "",
-            "If anything gets in the way, reply to this email and a person will sort it out. The link",
-            "works only for this purchase, so keep this email.",
+            "Your dashboard shows your plan and, for monitoring, lets you cancel it at any time:",
+            dash,
+            "",
+            "If anything gets in the way, reply to this email and a person will sort it out. The links",
+            "work only for this purchase, so keep this email.",
         ]
+        if plan == "monitor":
+            lines += [""] + renewal_terms(terms)
     elif kind == "report_ready":
         subject = f"Your website checkup for {site} is ready"
         lines = [

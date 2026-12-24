@@ -228,7 +228,7 @@ def test_report_wording_follows_the_score():
     from test_scoring import all_pass_evidence
     sc = ap.score(all_pass_evidence())
     md = ap.build_report("x", "https://x.example/", all_pass_evidence(), sc, "2026-12-24", "x.example", variant="selfserve")
-    assert "No area stands out as weak" in md and "weakest" not in md and "leak" not in md.lower()
+    assert "No graded area stands out as weak" in md and "weakest" not in md and "leak" not in md.lower()
 
 
 def test_certificate_problems_are_named_no_further_than_seen(monkeypatch):
@@ -254,3 +254,11 @@ def test_odd_text_never_stalls_the_reader():
         t = time.thread_time()                       # this thread's own work: what else the machine is doing doesn't count
         f1_measure.page_facts(s)
         assert time.thread_time() - t < 6, bit
+
+
+def test_a_headline_counts_with_the_level_it_is_given():
+    from bs4 import BeautifulSoup
+    import f1_trust
+    order = lambda html: f1_trust.heading_order(BeautifulSoup(html, "lxml"))["skips"]      # noqa: E731
+    assert order('<h1>a</h1><h4 aria-level="2">b</h4><h4 aria-level="3">c</h4>') == []
+    assert order('<h1>a</h1><h4 aria-level="x">b</h4>') == ["h1 to h4"] and order('<h1>a</h1><h2 aria-level="4">b</h2>') == ["h1 to h4"]

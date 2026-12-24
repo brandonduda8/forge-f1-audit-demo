@@ -185,7 +185,7 @@ FIXES = {
          _todo("Ask your website host if the certificate renews by itself. If it doesn't, ask them to renew it now.",
                "Our security certificate runs out soon and has not renewed. Please renew it and turn on automatic renewal (SSL certificate).")),
  "8.4": ("CRITICAL", "Private files may be open to everyone", _web("30 minutes"),
-         _todo("In your browser, type your website address and add the file name shown above. If you see text or a download starts, call your web person "
+         _todo("In your browser, type your website address and add /.env at the end. Then do it again with /.git/HEAD at the end. If you see text or a download starts, call your web person "
                "today. They should block the file and change every password in it.",
                "Please check today if anyone can open private files on our website (.env and .git). Block them, and change every password and key in them.")),
  "8.5": ("MAJOR", "No list of who may send your email (SPF)", _mail("15 minutes"),
@@ -530,13 +530,13 @@ def _unspotted(f, said, title, **more):
 
 
 def _s_ttfb(v, f, kind, ev):
-    if v >= 600 and ev.get("mode") == "light":
+    if v >= 800 and ev.get("mode") == "light":
         return None, f"it took {v/1000:.2f} seconds this one time. That can be a busy moment, so the full report times it again"
     how = "We timed it once" if f.get("tries", 1) == 1 else f"This is the best of {f['tries']} tries"
-    score = 1 if v < 600 else (0 if v >= 1500 else 0.5)
+    score = 1 if v < 800 else (0 if v >= 1500 else 0.5)
     hops, sent_on = f.get("hops") or 0, f.get("hop_ms") or 0
     way = f" That includes being sent on {_s(hops, 'time')} from one address to the next." if hops and (score < 1 or sent_on >= 300) else ""
-    return score, (f"Your website took {v/1000:.2f} seconds to start answering.{way}" + (" Under 0.6 seconds is good." if score < 1 else "")
+    return score, (f"Your website took {v/1000:.2f} seconds to start answering.{way}" + (" Under 0.8 seconds is good." if score < 1 else "")
                    + f" {how}, from one server of ours. Visitors in other places can see a different time.")
 
 
@@ -1102,7 +1102,7 @@ def score(ev):
             if un and v.get("placeholder"):
                 ex += f" {v['placeholder']} of them only {'has' if v['placeholder'] == 1 else 'have'} gray text inside the box. That text goes away when people type, and not all software reads it."
             put(cid, 1 if un == 0 else (0.5 if un * 2 <= n else 0),
-                f"{un} of {_s(n, 'box', 'boxes')} in the forms on your homepage {'has' if un == 1 else 'have'} no label.{ex}" if un else
+                f"{un} of {_s(n, 'box', 'boxes')} in the forms on your homepage {'has' if un == 1 else 'have'} no label that software can read.{ex}" if un else
                 "Every box in the forms on your homepage has a label.")
         elif cid == "7.3":
             if not v["n_headings"]:
@@ -1463,7 +1463,10 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
             text += ("The weakest area is " if len(worst) == 1 else "The weakest areas are ") + \
                 " and ".join(f"{c[0]} ({sc['categories'][c[0]]['score']} out of 100)" for c in worst) + "."
         else:
-            text += "No area stands out as weak."
+            text += "No graded area stands out as weak."
+        weak = [(n, s["score"]) for n, s in (sc.get("sections") or {}).items() if s.get("score") is not None and s["score"] < 90]
+        if weak:
+            text += " Not part of the grade, but worth a look: " + " and ".join(f"{n} ({s} out of 100)" for n, s in weak) + "."
         A(text)
     else:
         A("## NO GRADE THIS TIME")
