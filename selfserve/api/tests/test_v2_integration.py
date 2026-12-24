@@ -109,7 +109,7 @@ def world(tmp_path_factory):
     mailer.CAPTURED.clear()
     srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
     base = "http://127.0.0.1:%d" % srv.server_address[1]
     yield {"base": base, "sq": sq, "var": var, "site": site_url + "/", "server": server,
            "monitor": monitor, "mailer": mailer}

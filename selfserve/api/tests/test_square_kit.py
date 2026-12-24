@@ -600,25 +600,46 @@ def test_active_but_not_charged_through_today_is_not_current(sq, var):
     assert s["active_subscriptions"] == 0 and s["mrr_cents"] == 0 and s["cancelling"] == 0
 
 
-def test_mark_delivered_retries_once_after_a_version_bump(sq):
+def test_an_order_write_starts_over_when_the_order_changed_meanwhile(sq, monkeypatch):
     sq.add(oid("BUMP"), SITE)
     p = pay.get_paid_order(oid("BUMP"))
-    sq.bump_version(oid("BUMP"))                                   # someone wrote the order meanwhile
-    assert pay.mark_delivered(p) is True
-    assert sq.orders[oid("BUMP")]["metadata"]["apex_report_delivered"] == "1"
-    assert p["delivered"] is True and p["order_version"] == sq.orders[oid("BUMP")]["version"]
-    (_, body), = sq.order_puts
-    assert f"-v{body['order']['version']}-" in body["idempotency_key"]     # the key names the version
-    assert pay.mark_delivered(p) is True and len(sq.order_puts) == 1        # already done: no write
+    real, bumps = pay._request, []
+
+    def someone_else_writes_once(method, path, body=None):
+        if method == "PUT" and not bumps:
+            bumps.append(1)
+            sq.bump_version(oid("BUMP"))
+            sq.orders[oid("BUMP")]["metadata"]["note"] = "from someone else"
+        return real(method, path, body)
+    monkeypatch.setattr(pay, "_request", someone_else_writes_once)
+    assert pay.claim_delivery(p) == "ok" and p["delivered"] is True
+    meta = sq.orders[oid("BUMP")]["metadata"]
+    # their write is kept, and so are the website and marker every later lookup needs
+    assert meta["apex_report_delivered"] == "1" and meta["note"] == "from someone else"
+    assert meta["website"] == SITE and meta["apex"] == pay.MARKER
+    assert pay.claim_delivery(p) == "ok" and len(sq.order_puts) == 1        # already done: no write
     assert pay.get_paid_order(oid("BUMP"))["delivered"] is True
+
+
+def test_every_order_write_has_its_own_idempotency_key(sq):
+    sq.add(oid("KEYS"), SITE)
+    p = pay.get_paid_order(oid("KEYS"))
+    pay.mark_ready_mailed(p)
+    pay.claim_refund(p)
+    pay.release_refund(p)
+    pay.claim_refund(p)
+    keys = [b["idempotency_key"] for _, b in sq.order_puts]
+    assert len(keys) == 4 == len(set(keys))
 
 
 def test_metadata_writes_give_up_quietly(sq, monkeypatch):
     sq.add(oid("STUCK"), SITE)
     p = pay.get_paid_order(oid("STUCK"))
+    state = dict(last=1.0, month="2026-12", failing=[], not_measured=[])
     sq.fail_order_put = True
-    assert pay.mark_delivered(p) is False and pay.mark_ready_mailed(p) is False
-    assert pay.set_monitor_state(p, last=1.0, month="2026-12", failing=[], not_measured=[]) is False
+    assert pay.mark_ready_mailed(p) is False and pay.set_monitor_state(p, **state) is False
+    with pytest.raises(pay.SquareUnavailable):                      # the claims never pretend
+        pay.claim_delivery(p)
     sq.fail_order_put = False
     real = pay._request
 
@@ -627,7 +648,9 @@ def test_metadata_writes_give_up_quietly(sq, monkeypatch):
             sq.bump_version(oid("STUCK"))
         return real(method, path, body)
     monkeypatch.setattr(pay, "_request", always_moved)
-    assert pay.mark_delivered(dict(p)) is False                     # one retry, then give up
+    assert pay.mark_ready_mailed(dict(p)) is False                  # a few tries, then give up
+    with pytest.raises(pay.SquareUnavailable):
+        pay.claim_refund(dict(p))
     sq.fail_paths["/v2/orders/"] = 503
     assert pay.mark_ready_mailed(dict(p)) is False                  # Square down: False, no raise
     assert "apex_report_delivered" not in sq.orders[oid("STUCK")]["metadata"]
