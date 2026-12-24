@@ -20,6 +20,7 @@ from helpers import LOC, FakeSquare  # noqa: E402
 import server  # noqa: E402
 import square_api as pay  # noqa: E402
 import store as store_mod  # noqa: E402
+import vault  # noqa: E402
 from test_v2_server import call, result, wait_for  # noqa: E402
 
 SITE = "https://bobs-roofing.example/"
@@ -34,13 +35,15 @@ def oid(tag):
 @pytest.fixture
 def sq(monkeypatch, tmp_path):
     fake = FakeSquare(page_size=3)
-    for k in PRICES + ("SQUARE_MONITOR_PLAN_VARIATION_ID", "MAIL_BACKEND", "TRUST_PROXY", "CLIENT_IP_HEADER"):
+    for k in PRICES + ("SQUARE_MONITOR_PLAN_VARIATION_ID", "MAIL_BACKEND", "TRUST_PROXY", "CLIENT_IP_HEADER", "TRUSTED_PROXY_HOPS"):
         monkeypatch.delenv(k, raising=False)
     for k, v in {"SQUARE_ACCESS_TOKEN": "EAAAfake", "SQUARE_ENV": "sandbox", "SQUARE_LOCATION_ID": LOC,
                  "SQUARE_API_BASE": fake.base, "REPORT_STORE": "off", "SELFSERVE_TEST_ALLOW_LOOPBACK": "1",
                  "SITE_ORIGIN": "https://checkup.example", "APEX_DATA_DIR": str(tmp_path / "data")}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(pay, "_variation_cache", {})
+    monkeypatch.setattr(server, "GUESS_SLOT_S", 0)
+    monkeypatch.setattr(vault, "RACE_S", 0)
     s = store_mod.Store(str(tmp_path / "data" / "apex.sqlite3"))
     store_mod.set_default(s)
     fresh_server()
@@ -48,6 +51,7 @@ def sq(monkeypatch, tmp_path):
     store_mod.set_default(None)
     s.close()
     fake.srv.shutdown()
+    fake.srv.server_close()                                # work left over from this test hears "no" at once
 
 
 def fresh_server():
@@ -55,10 +59,14 @@ def fresh_server():
     with server._lock:
         for d in (server._reports, server._pdfs, server._fatal, server._refunded, server._not_ours,
                   server._ready_sent, server._hits, server._inflight, server._finished, server._misses,
-                  server._prewarming, server._sending, server._unsure, server._orders_met):
+                  server._prewarming, server._sending, server._unsure, server._orders_met, server._orders_paid,
+                  server._owed, server._taken_up, server._done, server._rooms):
             d.clear()
         server._paid_waiting = 0
-        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
+        server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
+                             partial=False)                       # tried: no sweep unless a test asks
+        server._notices.update(accepted=0, rejected=0)
+        server._last_status = None
         server._status.clear()
     server.mailer._alerted.clear()
     server.jobs.clear()
@@ -72,6 +80,7 @@ class Site:
         self.started, self.go = threading.Event(), threading.Event()
         self.go.set()
         monkeypatch.setattr(server, "run_checkup", self.run)
+        monkeypatch.setattr(server, "background_run_checkup", lambda mode, url, wanted=None: self.run(mode, url))
 
     def run(self, mode, url, pool=None):
         self.runs.append(mode)
@@ -661,7 +670,9 @@ def test_when_square_plainly_refuses_to_record_the_buyer_still_gets_the_report(s
     pay._request = lambda m, p, b=None: (status, {"errors": [{"code": "FORBIDDEN"}]}) if m == "PUT" else real(m, p, b)
     try:
         assert report(api, o)[0] == 200
-        assert "ALERT a report was handed over that Square won't let us record" in capsys.readouterr().err
+        err = []
+        assert wait_for(lambda: err.append(capsys.readouterr().err)
+                        or "ALERT a report was handed over that Square won't let us record" in "".join(err))
         fresh_server()
         site.up = False
         code, body = refund(api, o)
@@ -902,17 +913,19 @@ def test_waiting_for_one_report_has_an_end(sq, site, monkeypatch):
     o = oid("PILE")
     sq.add(o, SITE)
     site.go.clear()
-    t = threading.Thread(target=server.paid_result, args=(o, "1.1.1.1"))
+    t = threading.Thread(target=server.paid_result, args=(o,))
     t.start()
     assert site.started.wait(10)
-    assert server.paid_result(o, "1.1.1.1")[0] == 503
+    assert server.paid_result(o)[0] == 503
     site.go.set()
     t.join(20)
 
 
 @pytest.mark.parametrize("path,body,bucket", [
-    ("/api/report?order_id=" + oid("NOBODY"), None, "paid-ip"),
-    ("/api/dashboard?order_id=" + oid("NOBODY"), None, "dash-ip"),
+    ("/api/report?order_id=" + oid("NOBODY"), None, "order-ip"),
+    ("/api/dashboard?order_id=" + oid("NOBODY"), None, "order-ip"),
+    ("/api/cancel", {"order_id": oid("NOBODY")}, "order-ip"),
+    ("/api/refund", {"order_id": oid("NOBODY")}, "order-ip"),
     ("/api/check", {"url": "nope"}, "free-ip"),
     ("/api/find", {"email": "a@b.example", "website": "b.example"}, "find-ip"),
     ("/api/checkout", {"url": "bobs-roofing.example"}, "checkout-ip")])

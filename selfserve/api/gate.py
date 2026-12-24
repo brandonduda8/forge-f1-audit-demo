@@ -116,8 +116,7 @@ class Gate(ThreadingHTTPServer):
         while not self._stop.wait(0.5):
             now = time.monotonic()
             with self.seats_lock:
-                late = [r for r, (p, t) in self.seats.items()
-                        if (p == "read" and now - t > READ_S) or (p == "write" and now - t > WRITE_S)]
+                late = [r for r, (p, t) in self.seats.items() if p == "read" and now - t > READ_S]
                 for r in late:
                     _cut(r)
 
@@ -142,6 +141,8 @@ class Guarded:
         self.rfile = _Capped(self.rfile, MAX_REQUEST)
 
     def _phase(self, name):
+        if name == "write":
+            self.connection.settimeout(WRITE_S)       # for the whole answer, however slowly it is taken
         f = getattr(self.server, "phase", None)
         if f:
             f(self.connection, name)

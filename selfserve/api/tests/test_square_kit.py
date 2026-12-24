@@ -422,14 +422,22 @@ def test_cli_doctor_says_what_keeps_real_sales_off(sq, var, monkeypatch):
     assert "NOTE nothing is on sale yet" in run_cli("plans")[1]
     for k, v in (("MAIL_BACKEND", "smtp"), ("MAIL_FROM", "a@b.example"), ("SITE_ORIGIN", "https://checkup.example")):
         monkeypatch.setenv(k, v)
-    assert "FAIL buyer emails need SMTP_HOST" in run_cli("doctor")[1]
+    assert "FAIL SMTP_HOST is not set, so no email can go out" in run_cli("doctor")[1]
     monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("MAIL_REPLY_TO", "Brandon <me@apex.example>")
+    out = run_cli("doctor")[1]
+    assert "FAIL MAIL_REPLY_TO is set but can't be used" in out and "me@apex" not in out
+    monkeypatch.delenv("MAIL_REPLY_TO")
     assert "FAIL ALERT_EMAIL (your own inbox) is not set, so nothing is on sale" in run_cli("doctor")[1]
     monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
     monkeypatch.setenv("SMTP_PORT", "9")
     monkeypatch.setenv("SMTP_PASSWORD", "smtp-secret-pw")
     out = run_cli("doctor")[1]
     assert "FAIL the mail server doesn't let us in (ConnectionRefusedError)" in out and "smtp-secret" not in out
+
+
+def test_the_monitoring_plan_promises_only_what_it_does():
+    assert "one email a month" in pay.plan_info("monitor")["label"] and "alert" not in pay.plan_info("monitor")["label"]
 
 
 def test_cli_plans(sq, var, monkeypatch):
@@ -791,6 +799,41 @@ def test_one_unreadable_order_does_not_stop_the_monthly_checks(sq, var, monkeypa
     assert [s["order_id"] for s in pay.monitored_sites()] == [oid("MONTHLY2")]
 
 
+def test_one_customer_we_cannot_read_does_not_stop_the_monthly_checks(sq, var, monkeypatch):
+    for n in (1, 2):
+        sq.add(oid("CUSTRD%d" % n), "https://c%d.example/" % n, plan="monitor", customer_id="CUSTOMERRD%d" % n, created=time.time() - 40 * DAY)
+        sq.subscribe("SUBSCRIPTRD%d" % n, "CUSTOMERRD%d" % n, variation=var, created=time.time() - 40 * DAY)
+    real = pay._customer_monitor_orders
+    monkeypatch.setattr(pay, "_customer_monitor_orders",
+                        lambda loc, cust, *a: real(loc, cust, *a) if cust != "CUSTOMERRD1" else {}["cut off"])
+    assert [s["website"] for s in pay.monitored_sites()] == ["https://c2.example/"]
+
+
+@pytest.mark.parametrize("answer", ["cut off", b"[]", b"null", b"\xff"])
+def test_an_answer_that_makes_no_sense_is_square_being_unavailable(sq, monkeypatch, answer):
+    if answer == "cut off":
+        sq.cut_paths = {"/v2/"}
+    else:
+        class Odd:
+            status = 200
+
+            def open(self, req, timeout=None):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def read(self):
+                return answer
+        monkeypatch.setattr(pay.urllib.request, "build_opener", lambda *a: Odd())
+    with pytest.raises(pay.SquareUnavailable):
+        pay._request("GET", "/v2/locations")
+    assert pay.ping() is False
+
+
 def test_mailed_marks_never_go_backwards(sq):
     sq.add(oid("MARKS"), "https://shop.example/")
     get = lambda: pay.get_paid_order(oid("MARKS"))                                      # noqa: E731
@@ -943,7 +986,8 @@ def test_sales_truncated_flag_and_refunded_only_with_money(sq, monkeypatch):
     assert s["truncated"] is False and s["refunded_cents"] == 0 and s["recent"][0]["refunded"] is False
     for i in range(8):
         sq.add(oid("TR%02d" % i), f"https://t{i}.example/", created=now - (i + 2) * 3600)
-    monkeypatch.setattr(pay, "MAX_PAGES", 1)                        # page size 3: more pages than allowed
+    monkeypatch.setattr(pay, "MAX_PAGES", 1)
+    sq.page_size = 1                                                # more pages than allowed
     s = pay.sales_summary(days=7, now=now)
     assert s["truncated"] is True
     code, out = run_cli("sales")

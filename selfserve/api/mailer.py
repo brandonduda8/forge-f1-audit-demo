@@ -23,11 +23,12 @@ Environment:
   MAIL_FROM      the sender address, e.g. checkup@yourdomain.example
   MAIL_REPLY_TO  optional reply-to address
   ALERT_EMAIL    the owner's own inbox, for alerts and test emails
+                 (addresses are bare: you@example.com, no name and no < >)
   SITE_ORIGIN    the static site, used for the links in the email (required to send)
 
-enabled() says the settings are filled in. works() says emails really go out, as far as we can
-know. Without sending anything we can only sign in: connect, start TLS, log in, name our sender
-address. That answer is kept for WORKS_S (or BROKEN_S after a failure). When the server lets us in
+enabled() says the settings are filled in and usable; bad_setting() names the one that isn't. works() says emails really go out, as far as we can
+know. Without sending anything we can only write one of each email, then sign in: connect, start TLS,
+log in, name our sender address. That answer is kept for WORKS_S (or BROKEN_S after a failure). When the server lets us in
 but refuses an email, signing in proves nothing, so a test email to ALERT_EMAIL decides whether it
 was that one email or all of them. Nothing is sold while works() is False. Every conversation with
 the mail server has one hard time limit, however slowly it answers.
@@ -82,12 +83,23 @@ def origin():
     return o if re.match(r"^https?://[A-Za-z0-9.:-]+$", o) else ""
 
 
+def bad_setting():
+    """The first setting that keeps emails from being written or sent, or "" when all are usable.
+    One wrong address (also MAIL_REPLY_TO or ALERT_EMAIL) counts: with it, emails fail one by one."""
+    if not origin():
+        return "SITE_ORIGIN"
+    if backend() == "smtp" and not os.environ.get("SMTP_HOST", "").strip():
+        return "SMTP_HOST"
+    for name, needed in (("MAIL_FROM", True), ("MAIL_REPLY_TO", False), ("ALERT_EMAIL", False)):
+        v = os.environ.get(name, "").strip()
+        if (v or needed) and not valid_address(v):
+            return name
+    return ""
+
+
 def enabled():
     """True only when an email could really go out (backend on, sender and links configured)."""
-    b = backend()
-    if b == "off" or not origin() or not valid_address(os.environ.get("MAIL_FROM", "")):
-        return False
-    return b == "capture" or bool(os.environ.get("SMTP_HOST", "").strip())
+    return backend() != "off" and not bad_setting()
 
 
 def valid_address(a):
@@ -364,7 +376,7 @@ _check_lock = threading.Lock()
 
 def _settings():
     return tuple(os.environ.get(k, "") for k in ("MAIL_BACKEND", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
-                                                 "SMTP_PASSWORD", "MAIL_FROM", "ALERT_EMAIL", "SITE_ORIGIN"))
+                                                 "SMTP_PASSWORD", "MAIL_FROM", "MAIL_REPLY_TO", "ALERT_EMAIL", "SITE_ORIGIN"))
 
 
 def owner():
@@ -397,9 +409,20 @@ def _known():
 REFUSALS = ("SMTPSenderRefused", "SMTPDataError", "SMTPRecipientsRefused")
 
 
+def _write_one_of_each():
+    """Every kind of email, made the way send() makes it: an email we can't write never goes out."""
+    to = os.environ.get("MAIL_FROM", "").strip()
+    item = {"order_id": "X" * 20, "site": "a.example", "created": 1700000000}
+    for kind in KINDS:
+        build_message(kind, to, plan="monitor", grade="A", score=100, terms={"cents": 2900}, items=[item],
+                      order_id=item["order_id"], site=item["site"],
+                      changes={"score_before": 1, "score_after": 2, "new": [{"title": "x"}], "fixed": []})
+
+
 def _check():
-    """Sign in and name our sender, send nothing, remember the answer."""
+    """Write one of each email, sign in and name our sender, send nothing, remember the answer."""
     try:
+        _write_one_of_each()
         s = _Session(CHECK_LIMIT_S)
         try:
             code, _ = s.mail(os.environ.get("MAIL_FROM", "").strip())
@@ -512,22 +535,23 @@ def send(kind, to, **ctx):
         return False
 
 
-_alerted = {}                    # what -> when: the owner hears about one thing once a day
+_alerted = {}                    # what -> when: the owner hears about one thing once a day (this process)
 
 
 def alert(what, *lines, about=""):
     """Tell the owner that something needs a person: `what` in the subject and the log, `about`
     (which sale) and the lines only in the email. The same thing is mailed at most once a day.
-    True when it was mailed. Never raises."""
-    sys.stderr.write("ALERT " + _safe_line(what, 80) + "\n")
+    True when they have it, from now or from earlier today; False when it's worth another try.
+    Never raises."""
     with _health_lock:
         key = what + "|" + about
         t = _alerted.get(key)
         if t is not None and time.monotonic() - t < 86400:
-            return False
+            return True
         _alerted[key] = time.monotonic()
-        while len(_alerted) > 200:
+        while len(_alerted) > 1000:
             _alerted.pop(next(iter(_alerted)))
+    sys.stderr.write("ALERT " + _safe_line(what, 80) + "\n")
     ok = bool(owner()) and send("owner_alert", owner(), items=[what[0].upper() + what[1:] + "."] + list(lines)) is not False
     if not ok:
         with _health_lock:

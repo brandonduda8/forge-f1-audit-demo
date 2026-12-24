@@ -37,7 +37,7 @@ Plans (PLANS below; prices come from env, never from the browser):
   order, so we pair them by customer + payment time (see _pair) and pin the pair on
   the order's metadata once found. Ambiguous pairs are never guessed or pinned.
 * Durable state on the order's metadata (Square keeps it; our disk may be wiped):
-  apex_report_delivered (the order's outcome, see _outcome), apex_ready_mailed (1, or "trouble"),
+  apex_report_delivered (the order's outcome, see _outcome), apex_ready_mailed (see mark_mailed), apex_mailing,
   apex_subscription_id, and apex_mon (the monthly monitoring state, <= 255 chars). Every
   write reads the order first, sends the whole metadata map back with the version it read,
   and starts over when someone else wrote in between (_update_meta). A payment-link order
@@ -50,7 +50,10 @@ Plans (PLANS below; prices come from env, never from the browser):
 * A subscription is ours when its plan is one create_monitor_plan() made, not only when it is
   the plan on sale today, so a new price or taking monitoring off sale never strands a subscriber.
 * unfinished_orders(): paid orders whose buyer is still owed a report, an email or a refund.
-  Everything else that remembers this is in memory and gone after a restart.
+  Everything else that remembers this is in memory and gone after a restart. It starts from the
+  payments, so checkouts nobody paid for cost nothing, however many there are.
+* claim_mail(): before an email goes out the server writes its name on the order (apex_mailing),
+  so two servers running at once (every redeploy) don't both send it.
 * sales_summary(days): money numbers read from Square (ListPayments + SearchOrders +
   SearchSubscriptions + the plan's catalog price), so they survive any restart or wiped disk.
 * mark_ready_mailed, set_monitor_state, refund, find_orders,
@@ -73,6 +76,7 @@ Logs never contain ids, tokens or emails.
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import os
 import re
@@ -97,6 +101,7 @@ CHECKOUT_HOSTS = ("square.link", "checkout.square.site", "squareup.com", "square
 PAIR_WINDOW_S = 3 * 24 * 3600          # how far back we LOOK for a subscription's checkout order
 PAIR_SLACK_S = 30 * 60                 # a subscription is created within this long of its payment
 MAX_PAGES = 20
+MAX_PAYMENT_PAGES = 500                # 100 payments each
 META_VALUE_MAX = 255                   # Square: metadata values are at most 255 characters
 MON_KEY = "apex_mon"
 PRICE_KEY = "price_cents"              # what this order asked for, written when the checkout is made
@@ -104,6 +109,7 @@ OUTCOME_KEY = "apex_report_delivered"  # the order's outcome, see _outcome
 THIS_SERVER = uuid.uuid4().hex[:8]     # names this process in a refund claim
 CLAIM_LEASE_S = 180                    # another server may take over a refund claim this old...
 CLAIM_USE_S = 30                       # ...so a claim is only used while it is fresh (see refund)
+MAIL_LEASE_S = 300                     # a server that said it is sending an email gets this long
 MONITOR_PLAN_NAME = "Apex Forge Monthly Monitoring"
 PAID_INVOICE = ("PAID", "PARTIALLY_REFUNDED", "REFUNDED")
 
@@ -112,7 +118,7 @@ PLANS = {
                 "default_cents": 2900, "kind": "one_time", "mode": "full"},
     "pro": {"label": "Pro Checkup (homepage + up to 4 more pages)", "price_env": "PRO_PRICE_CENTS",
             "default_cents": 7900, "kind": "one_time", "mode": "pro"},
-    "monitor": {"label": "Monthly Monitoring (full report now, re-checked every month, alerts on changes)",
+    "monitor": {"label": "Monthly Monitoring (full report now, re-checked every month, one email a month with what changed)",
                 "price_env": "MONITOR_PRICE_CENTS", "default_cents": 2900, "kind": "subscription",
                 "mode": "full", "first_env": "MONITOR_FIRST_CENTS", "default_first_cents": 2900},
 }
@@ -240,19 +246,23 @@ def _request(method, path, body=None):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # no proxies
     try:
         with opener.open(req, timeout=20) as r:
-            return r.status, json.loads(r.read().decode() or "{}")
+            out = json.loads(r.read().decode() or "{}")
+            if not isinstance(out, dict):
+                raise ValueError("not an object")
+            return r.status, out
     except urllib.error.HTTPError as e:
         try:
             out = json.loads(e.read().decode() or "{}")
         except Exception:
             out = {}
+        out = out if isinstance(out, dict) else {}
         kind = "/".join(path.split("?")[0].split("/")[:3])      # e.g. /v2/orders, never an id
         codes = ",".join(str(x.get("code", "")) for x in (out.get("errors") or [])[:3])
         sys.stderr.write(f"square {method} {kind} -> {e.code} {codes}\n")
         if e.code >= 500 or e.code == 429:
             raise SquareUnavailable(f"Square answered {e.code}") from None
         return e.code, out
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+    except (OSError, ValueError, http.client.HTTPException) as e:      # also an answer cut off in the middle
         raise SquareUnavailable(f"could not reach Square: {type(e).__name__}") from None
 
 
@@ -399,10 +409,13 @@ def _outcome(value):
       ""                nothing yet
       "1"               the report was handed over
       "refund.N.SERVER.TIME"  refund attempt N was started by that server at that time
-      "0.N"             earlier refund attempts were turned down; the next one is number N"""
+      "0.N"             the buyer wants their money back, and no refund is on its way: earlier attempts
+                        were turned down (or never got as far as asking); the next one is number N
+    refund_wanted: the last two, so until it says "1" the money still has to go back."""
     v = str(value or "")
     m = re.match(r"^(?:refund\.(\d{1,4})\.([0-9a-f]{8})\.(\d{1,12})|0\.(\d{1,4}))\Z", v)
     return {"outcome": v, "delivered": v == "1", "refund_started": v.startswith("refund"),
+            "refund_wanted": v.startswith("refund") or bool(m),
             "refund_attempt": int(m.group(1) or m.group(4)) if m else 0,
             "refund_by": (m.group(2) or "") if m else "", "refund_at": int(m.group(3) or 0) if m else 0}
 
@@ -448,15 +461,16 @@ def claim_refund(paid, now=None, server=THIS_SERVER):
     return "taken"
 
 
-def release_refund(paid):
+def release_refund(paid, tried=True):
     """This refund definitely did not happen: the payment buys the report again. Only takes
-    back our own claim. True when the order says so; never raises."""
+    back our own claim. tried=False: we never got as far as asking Square for the money, so it
+    doesn't count as an attempt. True when the order says so; never raises."""
     mine = paid.get("outcome") or ""
 
     def change(meta):
         if not mine.startswith("refund") or meta.get(OUTCOME_KEY) != mine:
             return None
-        return {OUTCOME_KEY: "0.%d" % (paid.get("refund_attempt", 0) + 1)}
+        return {OUTCOME_KEY: "0.%d" % (paid.get("refund_attempt", 0) + bool(tried))}
     try:
         what, meta = _update_meta(paid.get("order_id"), change)
     except SquareUnavailable:
@@ -466,18 +480,48 @@ def release_refund(paid):
 
 
 MAILED_KEY = "apex_ready_mailed"
+MAILING_KEY = "apex_mailing"
+_MAILED = {"ready": "1", "trouble": "trouble", "none": "none"}
+
+
+def _mailing(meta):
+    """(server, since) of the server that is sending this buyer an email, or ("", 0)."""
+    m = re.match(r"^([0-9a-f]{8})\.(\d{1,12})\Z", str(meta.get(MAILING_KEY) or ""))
+    return (m.group(1), int(m.group(2))) if m else ("", 0)
+
+
+def claim_mail(paid, now=None, server=THIS_SERVER):
+    """Say on the order that this server is about to email the buyer. "ok": go ahead. "sent": the
+    report-ready email went out already. "busy": another server said so less than MAIL_LEASE_S
+    ago; look again later, because it may die before the email is out. "closed": Square won't
+    update this order. Raises SquareUnavailable."""
+    now = time.time() if now is None else now
+    seen = {}
+
+    def change(meta):
+        by, since = _mailing(meta)
+        seen["not"] = ("sent" if meta.get(MAILED_KEY) == "1" else
+                       "busy" if by and by != server and now - since < MAIL_LEASE_S else "")
+        return None if seen["not"] else {MAILING_KEY: f"{server}.{int(now)}"}
+    what, _ = _update_meta(paid.get("order_id"), change)
+    return "closed" if what == "closed" else seen["not"] or "ok"
 
 
 def mark_mailed(paid, flag="ready"):
-    """Record on the order which email the buyer got: "ready" (the report is ready) or "trouble"
-    (we couldn't check their website). "ready" replaces "trouble", never the other way round.
-    Never raises. False when it is worth trying again."""
-    want = {"ready": "1", "trouble": "trouble"}[flag]
+    """Record on the order what the buyer was told: "ready" (the report is ready), "trouble" (we
+    couldn't check their website) or "none" (they left no email address, so there is nothing to
+    send). "ready" replaces the others, never the other way round. Never raises. False when it
+    is worth trying again."""
+    order = ("", "none", "trouble", "1")                  # a later one replaces an earlier one
+    want = _MAILED[flag]
+
+    def change(meta):
+        had = meta.get(MAILED_KEY) or ""
+        return {MAILED_KEY: want} if had not in order or order.index(had) < order.index(want) else None
     if paid.get(flag + "_mailed"):
         return True
     try:
-        _update_meta(paid.get("order_id"), lambda meta: None if meta.get(MAILED_KEY) in (want, "1")
-                     else {MAILED_KEY: want})
+        _update_meta(paid.get("order_id"), change)
     except SquareUnavailable:
         return False
     paid[flag + "_mailed"] = True
@@ -748,7 +792,7 @@ def get_paid_order(order_id, now=None):
         if ORDER_RE.match(cust):
             found_sub = _pair_for(loc, cust, _search_subscriptions([cust]), order, {})
             # (an unfinished refund still has to find its payment after the subscription ended)
-            if found_sub and (subscription_is_current(found_sub, now) or outcome["refund_started"]):
+            if found_sub and (subscription_is_current(found_sub, now) or outcome["refund_wanted"]):
                 pay, via = _invoice_payment(found_sub, cust, loc), "invoice"
     if not pay and pending:
         raise PaymentPending("Your payment is still being processed. Bank transfers can take a few business days. "
@@ -776,11 +820,11 @@ def get_paid_order(order_id, now=None):
             "order_created": _parse_time(order.get("created_at")) or created,
             "pinned_subscription": pinned,
             "ready_mailed": meta.get(MAILED_KEY) == "1", "trouble_mailed": meta.get(MAILED_KEY) == "trouble",
+            "none_mailed": meta.get(MAILED_KEY) == "none",
             "monitor_state": decode_monitor_state(meta.get(MON_KEY)),
             "paid_via": via}
-    # a refund that was started and hasn't gone through never expires: they are still owed
-    # (also when Square turned it down so far: the money still has to go back somehow)
-    owed = (outcome["refund_started"] or outcome["refund_attempt"] > 0) and not outcome["delivered"] and not back["full"]
+    # a refund the buyer asked for and hasn't got never expires: they are still owed
+    owed = outcome["refund_wanted"] and not back["full"]
     if (now or time.time()) - created > MAX_AGE_S and not owed:
         sub = subscription_for_order(paid, now=now) if plan == "monitor" else None
         if not sub or not sub["current"]:
@@ -924,6 +968,22 @@ def _search_orders(location, *, customer_ids=None, created_from=None, created_to
     else:
         if cursor and info is not None:
             info["truncated"] = True
+    return found
+
+
+def _our_orders(order_ids):
+    """{order_id: order} for those of these orders that carry our marker."""
+    _, _, loc = _cfg()
+    ids = sorted({i for i in order_ids if isinstance(i, str) and ORDER_RE.match(i)})
+    found = {}
+    for n in range(0, len(ids), 100):
+        code, out = _request("POST", "/v2/orders/batch-retrieve", {"location_id": loc, "order_ids": ids[n:n + 100]})
+        if code != 200:
+            raise SquareUnavailable(f"Square answered {code}")
+        for o in out.get("orders") or []:
+            if (o.get("location_id") == loc and (o.get("metadata") or {}).get("apex") == MARKER
+                    and ORDER_RE.match(o.get("id") or "")):
+                found[o["id"]] = o
     return found
 
 
@@ -1081,77 +1141,176 @@ def monitored_sites(now=None):
     for cust, subs in by_cust.items():
         if not any(subscription_is_current(s, now) for s in subs):
             continue
-        cache = {}
-        orders = _customer_monitor_orders(loc, cust, subs, cache)
-        times = {o["id"]: _order_time(o, _pay_of(o, cache)) for o in orders}
-        pairs = _pair(orders, subs, times)
-        for o in orders:
-            s = pairs.get(o["id"])
-            meta = o.get("metadata") or {}
-            website = (meta.get("website") or "").strip()
-            if not s or not website or not subscription_is_current(s, now):
-                continue
-            try:
-                pay = _pay_of(o, cache) or _invoice_payment(s, cust, loc)
-                if not pay or not _amount_ok(pay, "monitor", meta) or _refunded(pay):
-                    continue
-                email = _email_for(pay, cust)
-            except SquareUnavailable:        # one order we can't read must not stop everyone else's check
-                sys.stderr.write("monitoring: one order could not be read this time\n")
-                continue
-            out.append({"subscription_id": s["id"], "customer_id": cust, "order_id": o["id"],
-                        "website": website, "email": email,
-                        "state": decode_monitor_state(meta.get(MON_KEY))})
+        try:
+            _monitored_by(cust, subs, loc, now, out)
+        except Exception as e:           # one customer we can't read must not stop everyone else's check
+            sys.stderr.write(f"monitoring: one customer could not be read this time ({type(e).__name__})\n")
     return out
 
 
-SETTLE_S = 300                 # Square's own notice gets this long to start a report first
+def _monitored_by(cust, subs, loc, now, out):
+    """One customer's rows for monitored_sites, added to out."""
+    cache = {}
+    orders = _customer_monitor_orders(loc, cust, subs, cache)
+    times = {o["id"]: _order_time(o, _pay_of(o, cache)) for o in orders}
+    pairs = _pair(orders, subs, times)
+    for o in orders:
+        s = pairs.get(o["id"])
+        meta = o.get("metadata") or {}
+        website = (meta.get("website") or "").strip()
+        if not s or not website or not subscription_is_current(s, now):
+            continue
+        try:
+            pay = _pay_of(o, cache) or _invoice_payment(s, cust, loc)
+            if not pay or not _amount_ok(pay, "monitor", meta) or _refunded(pay):
+                continue
+            email = _email_for(pay, cust)
+        except SquareUnavailable:            # one order we can't read must not stop the others
+            sys.stderr.write("monitoring: one order could not be read this time\n")
+            continue
+        out.append({"subscription_id": s["id"], "customer_id": cust, "order_id": o["id"],
+                    "website": website, "email": email,
+                    "state": decode_monitor_state(meta.get(MON_KEY))})
 
 
-def unfinished_orders(now=None, days=35):
-    """[{"order_id", "kind", "website", "created", "attempt"}]: paid orders whose buyer is still
-    owed something, read from Square, so it works after any restart or wiped disk. kind:
+SETTLE_S = 120                 # Square's own notice gets this long to start a report first
+OWED_DAYS = 35                 # how far back we look for people who are owed a report or an email
+REFUND_DAYS = 180              # ...and, now and then, for a refund that never got through
+
+
+def unfinished_orders(now=None, days=OWED_DAYS, info=None):
+    """[{"order_id", "kind", "website", "created", "amount"}]: paid orders whose buyer is still owed
+    something, read from Square, so it works after any restart or wiped disk. kind:
       "report"  neither the report nor an email about it reached the buyer
       "email"   they opened the report (in the last 7 days) but never got the email with the link
-      "refund"  a refund was started or turned down, and the money hasn't gone back
-    Two requests to Square when nothing is owed (more only when there are many orders)."""
+      "refund"  they asked for their money back, and it isn't on its way
+    days: how many days of payments to read; only refunds are looked for past OWED_DAYS.
+    info, when given, gets: "paid" (every paid order of ours we read), "again" (when something that is
+    still too fresh to touch is due, or None), "truncated" (Square had more payments than we
+    read) and "hand" (rows only a person can settle, with "why": "closed" or "late").
+    It costs a request per 100 payments, one per 100 orders and one for subscriptions; more only
+    for people who are owed something."""
     now = now or time.time()
     _, _, loc = _cfg()
-    begin = now - days * 86400
-    orders = {o["id"]: o for o in _search_orders(loc, created_from=begin - PAIR_WINDOW_S, created_to=now)}
+    info = {} if info is None else info
+    info.update(paid=[], again=None, hand=[], truncated=False)
     paid = {}
-    for pay in _list_payments(begin, now):
-        if pay.get("status") == "COMPLETED" and pay.get("order_id") in orders:
+    for pay in _list_payments(now - days * 86400, now, info=info, pages=MAX_PAYMENT_PAGES):
+        if pay.get("status") == "COMPLETED" and pay.get("order_id"):
             paid.setdefault(pay["order_id"], pay)
+    pairs = [(o, paid[oid]) for oid, o in _our_orders(paid).items()]
+    try:
+        pairs += _paid_by_invoice(loc, now, pairs)
+    except SquareUnavailable:                # everyone else still gets what they are owed
+        sys.stderr.write("sweep: could not read the subscriptions this time\n")
     out = []
-    for oid, o in orders.items():
-        meta, pay = o.get("metadata") or {}, paid.get(oid)
-        plan = _plan_of(meta)
-        if not plan or not ORDER_RE.match(oid):
+    for order, pay in pairs:
+        try:
+            info["paid"].append(order["id"])
+            row = _owed_to(order, pay, now, info)
+        except Exception as e:               # one odd order must not hide the others
+            sys.stderr.write(f"sweep: an order could not be read ({type(e).__name__})\n")
             continue
-        if not pay:
-            # a monitoring order may have been paid on an invoice of its own: worth a closer look
-            # when Square knows who the buyer is
-            if plan != "monitor" or not o.get("customer_id") or not o.get("tenders"):
-                continue
-        elif _money(pay.get("refunded_money")) >= _money(pay.get("amount_money")) > 0 or not _amount_ok(pay, plan, meta):
-            continue
-        created = _parse_time((pay or o).get("created_at"))
-        did, mailed = _outcome(meta.get(OUTCOME_KEY)), meta.get(MAILED_KEY) or ""
-        if now - created < SETTLE_S:
-            continue
-        if did["delivered"]:
-            kind = "email" if mailed != "1" and now - created < 7 * 86400 else ""
-        elif did["refund_started"]:
-            kind = "refund" if now - did["refund_at"] > CLAIM_LEASE_S else ""
-        elif did["refund_attempt"]:
-            kind = "refund"
-        else:
-            kind = "" if mailed else "report"
-        if kind:
-            out.append({"order_id": oid, "kind": kind, "created": created, "attempt": did["refund_attempt"],
-                        "website": (meta.get("website") or "").strip()})
+        if row:
+            out.append(row)
     return out
+
+
+def _owed_to(o, pay, now, info):
+    """The row for unfinished_orders, or None. See there for info."""
+    meta = o.get("metadata") or {}
+    plan = _plan_of(meta)
+    if not plan or not _amount_ok(pay, plan, meta) or _money(pay.get("refunded_money")) >= _money(pay.get("amount_money")):
+        return None
+    created = _parse_time(pay.get("created_at"))
+    age, did, mailed = now - created, _outcome(meta.get(OUTCOME_KEY)), meta.get(MAILED_KEY) or ""
+    due = created + SETTLE_S
+    if did["refund_started"] or (did["refund_wanted"] and mailed != "1"):   # ("1": their site came back, and so did the report)
+        kind = "refund"
+        if did["refund_started"]:
+            due = did["refund_at"] + CLAIM_LEASE_S            # a claim this young may be in use right now
+    elif did["delivered"]:
+        kind = "email" if mailed not in ("1", "none") and age < 7 * 86400 else ""
+    else:
+        kind = "report" if not mailed and age < OWED_DAYS * 86400 else ""
+    if kind in ("report", "email") and _mailing(meta)[0]:
+        due = max(due, _mailing(meta)[1] + MAIL_LEASE_S)
+    if not kind or (pay.get("refund_ids") and _is_going_back(pay)):
+        return None
+    row = {"order_id": o["id"], "kind": kind, "created": created, "website": (meta.get("website") or "").strip(),
+           "amount": _money(pay.get("amount_money"))}
+    if str(o.get("state") or "").upper() in ("COMPLETED", "CANCELED"):
+        if kind != "email":                  # we can't write on it, so nothing we do for it would be remembered
+            info["hand"].append(dict(row, why="closed"))
+    elif kind == "report" and age > MAX_AGE_S:
+        info["hand"].append(dict(row, why="late"))            # its link no longer works
+    elif now < due:
+        info["again"] = min(info["again"] or due, due)
+    else:
+        return row
+    return None
+
+
+def _is_going_back(pay):
+    """The whole payment is refunded or on its way back, also while Square still calls it PENDING."""
+    try:
+        return _refunded(pay)
+    except SquareUnavailable:
+        return False
+
+
+def _paid_by_invoice(loc, now, pairs):
+    """[(order, payment)] of the monitoring orders whose first month Square charged on an invoice of its
+    own (see _invoice_payment), so that no payment leads to them. Goes by the subscriptions, and
+    only looks closer when a customer has more new ones than monitoring orders we already have."""
+    have = {}
+    for o, pay in pairs:
+        if _plan_of(o.get("metadata")) == "monitor":
+            cust = pay.get("customer_id") or o.get("customer_id")
+            have.setdefault(cust, set()).add(o["id"])
+    by_cust = {}
+    for s in _search_subscriptions():
+        if ORDER_RE.match(s.get("customer_id") or ""):
+            by_cust.setdefault(s["customer_id"], []).append(s)
+    out = []
+    for cust, subs in by_cust.items():
+        known = have.get(cust, set())
+        if sum(now - _parse_time(s.get("created_at")) < OWED_DAYS * 86400 for s in subs) <= len(known):
+            continue
+        try:
+            cache = {}
+            orders = _customer_monitor_orders(loc, cust, subs, cache)
+            subs_of = _pair(orders, subs, {o["id"]: _order_time(o, _pay_of(o, cache)) for o in orders})
+            for o in orders:
+                if o["id"] in subs_of and o["id"] not in known and not _pay_of(o, cache):
+                    pay = _invoice_payment(subs_of[o["id"]], cust, loc)
+                    if pay:
+                        out.append((o, pay))
+        except SquareUnavailable:
+            sys.stderr.write("sweep: a subscription could not be read this time\n")
+    return out
+
+
+def subscriber_orders(now=None):
+    """The ids of our monitoring orders that may belong to a current subscriber, however old. Only good
+    for recognising a visitor: whether an order is paid and current is always asked again."""
+    _, _, loc = _cfg()
+    subs = [s for s in _search_subscriptions() if subscription_is_current(s, now)]
+    custs = [c for c in dict.fromkeys(s.get("customer_id") or "" for s in subs) if ORDER_RE.match(c)]
+    orders, named = [], set()
+    for n in range(0, len(custs), 10):
+        for o in _monitor_orders(_search_orders(loc, customer_ids=custs[n:n + 10])):
+            orders.append(o)
+            named.add(o.get("customer_id"))
+    spans = []                               # Square may leave the customer off the order: then go by the time
+    for t in sorted(_parse_time(s.get("created_at")) for s in subs if s.get("customer_id") not in named):
+        if spans and t - PAIR_WINDOW_S <= spans[-1][1]:
+            spans[-1][1] = t + 3600
+        else:
+            spans.append([t - PAIR_WINDOW_S, t + 3600])
+    for begin, end in spans:
+        orders += _monitor_orders(_search_orders(loc, created_from=begin, created_to=end))
+    return list(dict.fromkeys(o["id"] for o in orders))
 
 
 def configured():
@@ -1200,10 +1359,10 @@ def cancel_subscription(subscription_id, pinned=""):
 
 # ---------------------------------------------------------------- numbers for the owner
 
-def _list_payments(begin, end, info=None):
+def _list_payments(begin, end, info=None, pages=None):
     _, _, loc = _cfg()
     cursor, rows = None, []
-    for _ in range(MAX_PAGES * 5):
+    for _ in range(pages or MAX_PAGES * 5):
         q = {"begin_time": _iso(begin), "end_time": _iso(end), "location_id": loc,
              "limit": "100", "sort_order": "DESC"}
         if cursor:
@@ -1268,14 +1427,13 @@ def sales_summary(days=30, now=None):
     actually refunded (refunded_money > 0)."""
     days = max(1, min(int(days), 366))
     now = now or time.time()
-    _, _, loc = _cfg()
     info = {"truncated": False}
-    begin = now - days * 86400
-    orders = {o["id"]: o for o in _search_orders(loc, created_from=begin - PAIR_WINDOW_S, created_to=now, info=info)}
+    payments = _list_payments(now - days * 86400, now, info=info)
+    orders = _our_orders(p.get("order_id") for p in payments if p.get("status") == "COMPLETED")
     by_plan = {p: {"count": 0, "gross_cents": 0} for p in PLANS}
     gross = refunded = count = 0
     recent = []
-    for pay in _list_payments(begin, now, info=info):
+    for pay in payments:
         o = orders.get(pay.get("order_id") or "")
         money = pay.get("amount_money") or {}
         if not o or pay.get("status") != "COMPLETED" or money.get("currency") != "USD":

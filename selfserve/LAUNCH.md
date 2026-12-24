@@ -53,7 +53,9 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   2. In its SMTP settings, make an **SMTP key** (not an API key).
   3. In Render, on the API: `MAIL_BACKEND=smtp`, `SMTP_HOST=smtp-relay.brevo.com`, `SMTP_PORT=2525`, `SMTP_USER` (the
      login shown there), `SMTP_PASSWORD` (the key), `MAIL_FROM` (the address you verified), `MAIL_REPLY_TO` (an
-     inbox you read: buyers are told they can reply), and `ALERT_EMAIL` (your own inbox, for trouble).
+     inbox you read: buyers are told they can reply), and `ALERT_EMAIL` (your own inbox, for trouble). Each is one bare
+     address like `you@example.com`, with no name in front. With one that can't be used, no email goes out and nothing
+     is sold; `doctor` and the log name it.
   4. Look at the API's log in Render. If it says "mail is not working", the word in brackets says why
      (`SMTPAuthenticationError` is a wrong login or key, `TimeoutError` a blocked port).
   Only buyers get these emails, and each one is about their own purchase.
@@ -64,6 +66,9 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   3. In Render, on the API: `REPORT_STORE=s3`, `S3_ENDPOINT` (https:// plus the endpoint shown on the bucket),
      `S3_REGION` (the part after `s3.`), `S3_BUCKET`, `S3_KEY_ID` and `S3_SECRET`.
   4. Open `/health?deep=1` on the API: `storage` should say `true`. The server writes, reads and deletes a test file.
+     If the log says that an `S3_` setting "is set but can't be used", it also says what that one must look like.
+  If you ever move to a paid server with a disk that survives restarts, you can use that instead: `REPORT_STORE=disk`,
+  `APEX_DATA_DIR` (a folder on that disk) and `REPORT_DISK_IS_PERMANENT=1`. Never set the last one on the free plan.
 - **If a buyer writes in about a lost link**, look the sale up in your Square Dashboard and send the link only to the
   email address on that payment, never to the address that wrote in if it's a different one.
 - **Monthly re-check**: in GitHub → repo **Settings → Secrets and variables → Actions**, add `APEX_API_BASE` and
@@ -78,9 +83,20 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   **Actions**, pick `apex-monitor` and `apex-watch`, and press **Enable workflow**, or press **Run monitoring now** on the owner page.
 
 ## 6. Go live — this is the publish moment
+Before you start, measure `TRUSTED_PROXY_HOPS`. Without it, one computer can pretend to be thousands of visitors, and the
+watcher reports `settings` as missing.
+- In a terminal, with your API's address and your `ADMIN_TOKEN`:
+  `curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" "https://YOUR-API/api/admin/summary?proxies=1"`
+- The answer says `"entries": N`. Set `TRUSTED_PROXY_HOPS` to that N in Render. Your computer sent none itself, so all N
+  were added on the way.
+- Check it: run it again with `-H "X-Forwarded-For: 203.0.113.9"` added. If `entries` goes up by one, the number is right.
+  If it stays the same, the host throws made-up addresses away, and the number is still right.
+- Measure it again if you ever put another service, such as Cloudflare, in front of the API.
+
 1. Developer Console → **Production**: copy the production token and location id into Render, set
    `SQUARE_ENV=production`, run `create-monitor-plan --production`, paste the new variation id, and add the
    production webhook with its new signature key. Manual Deploy both services.
+   Then look at `/health?deep=1` after the first payment: `notices` says `false` when the signature key is the wrong one.
 2. Do one real purchase on your own site (set `CHECKUP_PRICE_CENTS=100` first for a $1 test), check the report
    loads, then press **Refund me automatically** or refund in the Square Dashboard. Set the price back to `2900`.
 3. Before selling Monthly Monitoring, do the same once with it: make a $1 test plan (`MONITOR_FIRST_CENTS=100`,
