@@ -153,7 +153,7 @@ def page_facts(soup, url="", text=None):
             "license": lic, "license_denied": lic_denied, "guarantee": gua,
             "form": "contact" in f["kinds"] or bool(f["service"]), "form_kinds": f["kinds"], "service": f["service"],
             "frame": f["frame"], "drawn": f["drawn"] or "unclear" in f["kinds"], "tel": bool(rd.call_buttons(soup)),
-            "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup)[0],
+            "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup, url)[0],
             "mail": rd.shows_mail(soup, t),
             "next_step": rd.has_next_step(soup, t)}
 
@@ -284,7 +284,7 @@ class _Run:
         phones = rd.phones_in(text)
         put("2.4", [t[:60] for _el, t in self.calls][:20], "phone links in the homepage's code", phones=[p[:40] for p in phones[:3]],
             dead=sum(1 for a in rd.tel_links(soup) if not rd.tel_ok(a["href"])), hidden=len(calls) - len(self.calls),
-            maybe=self._maybe_phone(phones))
+            chat=bool(phones) and rd.opens_whatsapp(soup, phones), maybe=self._maybe_phone(phones))
         title = rd.page_title(soup)
         md = rd.meta(soup, "description")
         md = rd.squash(str(md.get("content") or "")) if md else ""
@@ -579,7 +579,7 @@ class _Run:
         links = [u for k, _i, u in sorted(ranked) if k < rd.SOFT]
         maybe = [u for k, _i, u in sorted(ranked) if k == rd.SOFT]
         info = {"links": links[:3], "target": None, "state": "none"}
-        service, address = rd.booking_link(self.soup)
+        service, address = rd.booking_link(self.soup, self.final)
         if links:
             open_ = [u for u in links if self.net.allowed(u)]
             u = open_[0] if open_ else links[0]
@@ -626,7 +626,7 @@ class _Run:
             link = next((u for u, a in links if rd.is_contact(a, u)), None) or next(iter(self._more_pages()), None)
             contact = {"state": "unread" if link else "none", "target": link}
         row["facts"] = {"kinds": self.home["form_kinds"], "service": self.home["service"], "frame": self.home["frame"], "drawn": self.home["drawn"] or any(p["drawn"] for p in self.pages),
-                        "booking": rd.booking_link(self.soup)[0], "contact": contact,
+                        "booking": self.home["booking"], "contact": contact,
                         "elsewhere": next((p["url"] for p in self.pages if p["form"]), None),
                         "phone": self.home["phone"] or self.home["tel"], "mail": self.home["mail"], "accounted": True}
 

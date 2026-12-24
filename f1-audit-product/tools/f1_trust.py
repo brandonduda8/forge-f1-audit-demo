@@ -366,7 +366,8 @@ def spf(domain, deadline):
             words = found[0].lower()[:4000].split()
             pol = [w for w in words if re.fullmatch(r"[+?~-]?all", w)]
             return {"domain": name, "count": len(found), "all": pol[-1] if pol else None,
-                    "redirect": any(w.startswith("redirect=") for w in words)}
+                    "redirect": any(w.startswith("redirect=") for w in words),
+                    "lookups": sum(1 for w in words if re.match(r"[+?~-]?(?:include:|a(?:[:/]|$)|mx(?:[:/]|$)|ptr(?::|$)|exists:)|redirect=", w))}
     return {"domain": domain, "count": 0, "all": None}
 
 

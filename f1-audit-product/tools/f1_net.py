@@ -24,7 +24,6 @@ import f1_pages
 
 LINK_BYTES = 24 * 1024               # read of a linked page: enough for its title
 FILE_BYTES = 1024 * 1024             # read of a file whose size the server doesn't state
-PAGE_BYTES = 2 * 1024 * 1024         # a whole page of the site, unpacked: a bigger one is not read
 MAX_HOPS = 5
 WORKERS = 6
 TIMEOUT_S = 6

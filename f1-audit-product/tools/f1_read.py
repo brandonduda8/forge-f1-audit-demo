@@ -16,6 +16,7 @@ wrote, so none of them may need more than a few steps per character.
 """
 import json
 import re
+import unicodedata
 from urllib.parse import unquote, urlparse
 
 BLOCKS = {"address", "article", "aside", "blockquote", "br", "dd", "details", "div", "dl", "dt", "fieldset",
@@ -180,7 +181,7 @@ def find_phones(text):
         line = before(m)
         if NOT_PHONE.search(line) and not PHONE_WORD.search(line):
             return
-        out.append((m.start(), squash(m.group(0))))
+        out.append((m.start(), _as_shown(squash(m.group(0)))))
 
     def groups(m):
         return re.findall(r"\d+", m.group(0))
@@ -233,6 +234,11 @@ def find_phones(text):
     return res
 
 
+def _as_shown(p):
+    """A number whose digits stand in separate tags comes with spaces a visitor doesn't see: "555 -0144"."""
+    return re.sub(r"(?<=\d) ?- ?(?=\d)", "-", p)
+
+
 def phones_in(t):
     """Phone numbers in a PageText, also when a number is split over several tags."""
     out = find_phones(t.spaced)
@@ -264,6 +270,15 @@ def call_buttons(node):
         if m and tel_ok(m.group(0)):
             out.append((el, m.group(0)))
     return out
+
+
+def opens_whatsapp(node, phones):
+    """Is one of these numbers a link that opens a WhatsApp chat with it?"""
+    for a in node.find_all("a", href=re.compile(r"^\s*(?:https?://(?:wa\.me|api\.whatsapp\.com|web\.whatsapp\.com)/|whatsapp:)", re.I)):
+        link = re.sub(r"\D", "", a["href"][:200])
+        if len(link) >= 8 and any(link.endswith(re.sub(r"\D", "", p)[-8:]) for p in phones if len(re.sub(r"\D", "", p)) >= 8):
+            return True
+    return False
 
 
 CALL_WORDS = re.compile(r"\b(call|calls|phone|telephone|tel|ring|dial|talk|speak|contact|mobile|cell)\b", re.I)
@@ -354,6 +369,11 @@ def schema_has(soup, *keys):
 
 
 # ---------------------------------------------------------------- title, headings, viewport
+
+def wide(s):
+    """How many characters take the room of two in Google's results (Chinese, Japanese, Korean)."""
+    return sum(1 for c in s[:2000] if unicodedata.east_asian_width(c) in "WF")
+
 
 def page_title(soup):
     """The page's own title: a <title> inside a drawing (SVG) names the drawing, not the page."""
@@ -532,7 +552,7 @@ def placeholder(soup):
     there is instead of a business website, or None. A real page may say such words too: it has more to it."""
     t = page_text(soup)
     n = t.words()
-    if n > 120 or len({a["href"] for a in soup.find_all("a", href=True) if not re.match(r"\s*(#|mailto:|tel:|https?:|//|javascript:)", a["href"], re.I)}) >= 3:
+    if n > 120 or len({a["href"] for a in soup.find_all("a", href=True) if not re.match(r"\s*(#|\?|mailto:|tel:|https?:|//|javascript:)", a["href"], re.I)}) >= 3:
         return None
     heads = [page_title(soup)] + [h.get_text(" ", strip=True) for h in soup.find_all(["h1", "h2"] if n <= 60 else ["h1"], limit=4)]
     for h in heads:
@@ -828,13 +848,28 @@ def shows_mail(soup, text):
         soup.find(class_="__cf_email__") is not None
 
 
-def booking_link(soup):
-    """(service name, address) of the first link to an outside form, booking or ordering service."""
+BOOK_LABEL = re.compile(r"\b(?:book (?:now|online|here|today|direct|a|an|your|this|my|our|appointments?)|book$|book it|reserve|reservations?|check availability|schedule|appointments?|order online|order (?:now|here|pickup|delivery)|"
+                        r"buy tickets|get tickets|register|enroll)\b")
+
+
+def booking_link(soup, page=""):
+    """(service name, address) of the first link to an outside form, booking or ordering service. With the page's own
+    address, a link to any other website that says "Book now" counts too: nobody knows every booking service."""
+    from f1_net import site_key
+    said = None, None
+    here = site_key(page) if page else None
     for a in soup.find_all("a", href=True):
-        n = service_of(a["href"]) if re.match(r"\s*(https?:)?//", a["href"], re.I) else None
+        if not re.match(r"\s*(https?:)?//", a["href"], re.I):
+            continue
+        n = service_of(a["href"])
         if n:
             return n, a["href"].strip()
-    return None, None
+        if here and not said[0]:
+            u = re.sub(r"^\s*//", "https://", a["href"].strip())
+            there = site_key(u)
+            if there and there != here and not social_net(u) and not MAPS.search(u[:2000]) and BOOK_LABEL.search(squash(fold(a.get_text(" ", strip=True)[:60])).lower()):
+                said = (urlparse(u).hostname or "")[:60], u
+    return said
 
 
 # ---------------------------------------------------------------- which link is the contact page?
@@ -945,7 +980,8 @@ def says_hours(soup, text):
 
 
 # original spelling: a place starts with a capital letter ("Serving Elmhurst", not "serving suggestion" or "Serving size")
-AREA_NAMED = re.compile(r"\b(?:(?:[Ss]erving|SERVING|[Cc]overing|[Ss]erves|[Ww]e (?:proudly )?(?:serve|cover|work in|travel to|service)|[Aa]vailable in|[Ll]ocated in|[Tt]hroughout)"
+AREA_NAMED = re.compile(r"\b(?:(?:[Ss]erving|SERVING|[Cc]overing|[Ss]erves|[Ww]e (?:proudly )?(?:serve|cover|work in|travel to|service)|[Aa]vailable in|[Ll]ocated in|[Tt]hroughout|"
+                        r"[Aa]nywhere in|[Aa]ll over|[Aa]ny (?:address|home|house|town|job) in|[Aa]cross|\b[Ww]e (?:proudly )?(?:help|look after|care for|fix|clean|mow|paint|deliver|cater|repair|install|work)\b[^.!?|]{0,30}? (?:in|around|near|across|to))"
                         r"(?: (?:all of|all|the|greater|homes in|homeowners in|families in|customers in|clients in|patients in|businesses in|people in|families and businesses in|residents of|both|downtown|metro|north\w*|south\w*|east\w*|west\w*)){0,4}"
                         r" (?!Breakfast|Lunch|Dinner|Brunch|Size|Suggest|Up\b|Food|Fresh|You\b|Your\b|Our\b|Customers|Clients|Families|On\b|Hot|Cold|Tea|Coffee|As\b|Time|Since|Beer|Wine|Alcohol|Patio|All\b|Only|Each)[A-Z][\w.'-]+)")
 AREA = re.compile(r"\bservice (?:areas?|locations?)\b|\bareas? (?:we )?(?:serve|served|serviced|cover|covered)\b|\bcoverage area\b|\b(?:communities|cities|towns|places|neighborhoods|suburbs) (?:that )?we (?:serve|cover|work in)\b"
@@ -995,7 +1031,8 @@ def says_address(soup, text):
 _SOON = (r"(?:\d{1,3}|one|two|three|four|five|ten|twenty|thirty|sixty|a few|a couple of|an?|the|the same|the next|1-2|24-48) ?(?:to \d{1,3} )?(?:business |working |full )?"
          r"(?:hours?|hrs?|minutes?|mins?|days?|rings?|evening|morning)\b")
 _BACK = (r"(?:repl(?:y|ies)|respon[ds]\w*|answer(?:s|ed)?|get back to you|(?:call|ring|phone|text|write|e-?mail) (?:you )?back|call-?backs?|be (?:there|with you|in touch|at your door)|on[ -]?site|on our way|arrive|"
-         r"come out|hear (?:back )?from us|hear back|contact you|reach out to you|there)")
+         r"come out|hear (?:back )?from us|hear back|contact you|reach out to you|there|"
+         r"return (?:all |every |your )?(?:calls?|messages?|e-?mails?|texts?)|confirm (?:all |every |each |your )?(?:requests?|bookings?|messages?|orders?|appointments?)|(?:free )?(?:quotes?|estimates?|bids?))")
 # how fast somebody answers or comes. "Refunds within 5 business days" is about something else.
 RESPONSE = re.compile(rf"\b{_BACK}\b[^.!?|]{{0,40}}?\b(?:within|in|under|inside|by|less than|no more than) (?:less than |under |about |just )?{_SOON}"
                       rf"|\b(?:within|in under|in less than|under) {_SOON}[^.!?|]{{0,30}}\b{_BACK}\b"
@@ -1015,7 +1052,7 @@ REVIEWS = re.compile(rf"\btestimonials?\b|\b(?:what|why|see what|hear what|read 
                      r"|\b(?:customer|client|patient|guest|google|yelp|facebook|verified|happy|recent|great|5-star|five-star|5 star|five star|star|our|parent|member|\d[\d,]*\+?) reviews\b(?! (?:are (?:important|key|essential)|matter|of\b))"
                      r"|\b(?:rated|rating:?) (?:us )?[45](?:\.\d\b|[ -](?:stars?|out|by|on)\b| ?/ ?5)|\b[45]\.\d ?(?:stars?|out of (?:5|five)|/ ?5|\u2605|\u2b50)|\b(?:google|yelp|facebook|average|customer) rating:? ?[45]\b|\b[45]\.\d \(\d"
                      r"|\b(?:5|five) stars\b|\b5-star rat\w+|\bread (?:our |more |all )?reviews\b|[\u2605\u2b50]{3,}|\u2605 on google|\breview(?:ed)? us on\b"
-                     r"|\b(?:kind words|client love|customer love|love notes|raving fans|word of mouth|success stories|happy (?:customers|clients) say|praise for|customer feedback|client feedback)\b"
+                     r"|\b(?:kind words|client love|customer love|love notes|raving fans|word of mouth|success stories|(?:client|customer|patient|guest|member) stories|happy (?:customers|clients) say|praise for|customer feedback|client feedback)\b"
                      r"|\b(?:don'?t|do not) (?:just )?take (?:our|my) word\b")
 REVIEW_HEAD = re.compile(r"\breviews\b(?! ?\(0\))")
 # a shop's empty review tab: the word is there, the reviews are not
@@ -1023,6 +1060,23 @@ NO_REVIEWS = re.compile(r"\b(?:no|0|zero) (?:customer |product )?reviews\b(?! ne
 REVIEW_WIDGET = re.compile(r"(trustindex|elfsight.{0,200}review|birdeye|podium|reviewsonmywebsite|sociablekit.{0,200}review|widget\.trustpilot|embedsocial|"
                            r"grade\.us|nicejob|gatherup|reviews\.io|yotpo|judge\.me|stamped\.io|shopperapproved|broadly)", re.I)
 REVIEW_PLACE = re.compile(r"(?:yelp\.[a-z.]{2,7}/biz/|tripadvisor\.[a-z.]{2,7}/|trustpilot\.com/review/|angi\.com/companylist|houzz\.com/(?:pro|professionals)/|search\.google\.[a-z.]{2,7}/local/reviews|theknot\.com/marketplace/|weddingwire\.com/(?:biz|reviews)/|healthgrades\.com/)", re.I)
+
+
+RATED_ON = re.compile(r"\b[45]\.\d (?:stars? |out of 5 |/ ?5 )?(?:on|at|from) (?:google|yelp|tripadvisor|facebook|trustpilot|booking\.com|airbnb|the ?knot|wedding ?wire|angi|houzz|healthgrades|zocdoc|avvo)\b")
+QUOTE = re.compile(r"^\W{0,3}[\"\u201c\u201e\u00ab][^\"\u201d\u201c\u00bb]{12,600}[.!?,\u2026]?[\"\u201d\u201c\u00bb]")
+OWN_QUOTE = re.compile(r"\b(?:motto|mission|verse|scripture|quote of|vision|values|believe|promise|slogan|psalm|gospel)\b")
+
+
+def _quoted_people(soup):
+    """A headline with a quoted sentence right under it ("From our couples: 'People still talk about the lamb.'")."""
+    for h in soup.find_all(["h2", "h3", "h4"], limit=60):
+        nxt = h.find_next(["p", "blockquote", "div", "li", "figure"])
+        if nxt is None or in_unseen(h) or OWN_QUOTE.search(squash(fold(h.get_text(" ", strip=True)[:200])).lower()):
+            continue
+        said = nxt.get_text(" ", strip=True)[:700]
+        if QUOTE.match(said) and not re.search(r"\d+:\d+", said):
+            return True
+    return False
 
 
 def says_reviews(soup, text):
@@ -1038,6 +1092,8 @@ def says_reviews(soup, text):
         return True
     if any(re.search(r"\b[45](?:\.\d)? ?(?:-| )?stars?\b(?! hotel)", str(i.get("alt") or "")[:200], re.I) for i in soup.find_all("img", alt=True)):
         return True
+    if RATED_ON.search(low) or _quoted_people(soup):
+        return True
     for el in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "a", "button"]) if not none else ():
         t = squash(fold(el.get_text(" ", strip=True)[:200])).lower()
         if len(t) <= 60 and REVIEW_HEAD.search(t) and not re.search(r"\b(?:write|leave|peer|policy|case|book|performance|plan)\b", t):
@@ -1051,8 +1107,10 @@ ABOUT = re.compile(r"\babout (?:us|me|the (?:owners?|team|company|shop|chef|foun
                    r"|\b(?:family|locally|woman|women|veteran|minority|black|latina?o?|independently|employee)[ -](?:owned|run|operated|led)\b|\bfamily (?:business|owned|bakery|farm|practice|company|firm)\b"
                    r"|\b(?<!home )(?<!home-)(?<!business )(?<!pet )(?<!property )(?<!car )(?<!dog )(?<!vehicle )(?<!building )(?<!truck )(?<!boat )(?<!cat )(?<!house )(?:owner|co-owner|founder|co-founder|proprietor)\b(?!s\b|'s| manual| of (?:a|your|the))"
                    r"|\b(?:two|three|four|second|third|fourth|fifth|\d)[ -]generations?\b|\b(?:husband[ -]and[ -]wife|father[ -]and[ -](?:son|daughter)|mother[ -]and[ -](?:son|daughter)|(?:two|three) (?:brothers|sisters|friends))\b"
-                   r"|\bmy name is\b|\b(?:hi|hello|hey)[,!]? (?:there[,!]? )?(?:i'?m|i am|we'?re|we are|my name)\b|\bleadership team\b|\bqui[e\u00e9]nes somos\b|\b[u\u00fc]ber uns\b|\bqui sommes[- ]nous\b")
-I_AM = re.compile(r"\bI(?:'m| am) (?:[A-Z][a-z]+|a |an |the )|\bDr\. [A-Z][a-z]+(?: [A-Z][a-z]+)? (?:is|has|grew|was|earned|graduated|founded|leads|and)\b")
+                   r"|\b(?:our (?:hosts?|innkeepers?|chefs?|pharmacists?|broker)|your (?:hosts|innkeepers?))\b|\bthe (?!whole|entire|human|royal|modern|average|new|product|rest|cat |dog )[a-z'-]{2,20} family (?:has|have|runs?|owns?|opened|started|is|are)\b|\bmy name is\b|\b(?:hi|hello|hey)[,!]? (?:there[,!]? )?(?:i'?m|i am|we'?re|we are|my name)\b|\bleadership team\b|\bqui[e\u00e9]nes somos\b|\b[u\u00fc]ber uns\b|\bqui sommes[- ]nous\b")
+I_AM = re.compile(r"\bI(?:'m| am) (?:[A-Z][a-z]+|a |an |the )|\bDr\. [A-Z][a-z]+(?: [A-Z][a-z]+)? (?:is|has|grew|was|earned|graduated|founded|leads|and)\b"
+                  r"|\b(?:[Aa]ttorney|[Cc]hef|[Oo]wner|[Mm]aster [Pp]lumber|[Mm]aster [Ee]lectrician|[Bb]roker|[Pp]harmacists?|[Pp]astor|[Cc]oach) [A-Z][a-z]+ [A-Z][a-z]+\b"
+                  r"|\b[A-Z][a-z]+(?: [A-Z][a-z]+)?(?: and [A-Z][a-z]+(?: [A-Z][a-z]+)?)? (?:started|founded|opened|bought|took over) (?:the|this|our|with|it|a) ")
 
 
 def says_about(soup, text):
@@ -1061,7 +1119,7 @@ def says_about(soup, text):
         return True
     for a in soup.find_all("a", href=True):
         label = squash(fold(a.get_text(" ", strip=True)[:120])).lower()
-        if re.match(r"^(?:about|our story|the team|team|our team|meet|who we are|leadership|staff|faculty|coaches)\b", label) and len(label) <= 40:
+        if re.match(r"^(?:about|our story|the team|team|our team|meet|who we are|leadership|staff|faculty|coaches|(?:our|your) (?:hosts?|innkeepers?)|attorneys?|dr\b)", label) and len(label) <= 40:
             return True
     return schema_has(soup, "founder")
 
@@ -1071,7 +1129,7 @@ LICENSE = re.compile(r"\blicen[sc]ed\b(?! (?:driver|under|merch\w*|product|nfl|n
                      r"|\b(?:hold|holds|have|has|carry|carries) (?:an? |all |the |our |full ){0,2}(?:\w+ ){0,3}licen[sc]es?\b|\bproof of insurance\b|\bcertificates? of insurance\b|\bliability (?:insurance|coverage)\b|\bcarry (?:\w+ ){0,4}insurance\b"
                      r"|\b(?:roc|ccb|cslb|dpor|lara|cbc|cfc|cgc|ccc|ec|er|cac)[ .:#-]{0,3}(?:lic(?:ense)?\.?)?[ .:#-]{0,3}\d{4,}\b|\bmaster (?:plumber|electrician)\b[^.]{0,20}\d{3,}|\bstate[ -](?:certified|licen[sc]ed|registered)\b"
                      r"|\bgas safe (?:registered|engineers?)\b|\b(?:niceic|napit|corgi)\b|\bregistered (?:electrician|plumber|gas ?fitter)s?\b|\bepa[ -]certified\b")
-NEGATED = re.compile(r"\b(?:not|never|isn'?t|aren'?t|no longer|neither|nor|without|don'?t|cannot|can'?t|no|voids?)\b[^.!?;]{0,40}$")
+NEGATED = re.compile(r"\b(?:(?<!if you're )(?<!if you are )(?<!if it's )(?<!if it is )not|never|isn'?t|aren'?t|no longer|neither|nor|without|don'?t|cannot|can'?t|no(?!-)|voids?)\b[^.!?;]{0,40}$")
 # advice to the reader or a question ("Is your roofer insured?") says nothing about this business
 ADVICE = re.compile(r"\b(?:is your|are your|if your|bring your|show your|send your|does your|make sure|ask (?:if|for|whether|to see)|hir(?:e|ing) an?|choos(?:e|ing) an?|find an?|look(?:ing)? for|only use|check that|they(?:'re| are))\b[^.!?;]{0,40}$")
 # the business itself says it has none ("We are not licensed or insured"), and not that others have none
@@ -1096,7 +1154,7 @@ def says_license(text):
 
 
 GUARANTEE = re.compile(r"\bguarantee[ds]?\b(?! (?:issue|low prices|delivery))|\bwarrant(?:y|ies|ied|eed)\b(?! (?:registration|claims?|void))|\bmoney[ -]back\b|\bsatisfaction (?:is )?(?:guaranteed|promise|assured)\b|\bwe stand behind\b"
-                       r"|\b(?:we|we'll|we will) make it right\b|\b100% satisfaction\b|\bor (?:it'?s free|you don'?t pay)\b|\bour (?:promise|pledge)\b|\bhappiness guarantee\b")
+                       r"|\b(?:we|we'll|we will) make it right\b|\b100% satisfaction\b|\bor (?:it'?s free|you don'?t pay)\b|\bmake (?:it|things) right\b|\b(?:replaced?|redo|re-do|repaired?|fix(?:ed)?)\b[^.!?;|]{0,30}\b(?:for free|free of charge|at no (?:extra )?(?:cost|charge)|on us|no charge)\b|\bour (?:promise|pledge)\b|\bhappiness guarantee\b")
 
 
 def says_guarantee(text):

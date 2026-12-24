@@ -504,9 +504,9 @@ def check_content(url, resp, soup, home):
         issues.append(_issue("title", "Same title as the homepage", "MINOR", _todo(
             f'Its title is "{quoted(title)}", just like your homepage. Google can\'t tell the two apart.', "Give this page a title of its own.",
             f"Please give {here_} its own title (title tag).")))
-    elif len(title) > TITLE_MAX:
+    elif len(title) + rd.wide(title) > TITLE_MAX:
         issues.append(_issue("title", "The title is too long", "MINOR", _todo(
-            f"It is {len(title)} characters long. Google often cuts titles off after about 60.", "Put the most important words first and make it shorter.",
+            f"It is {len(title)} characters long. Google often cuts titles off after about {30 if rd.wide(title) > len(title) / 2 else 60}.", "Put the most important words first and make it shorter.",
             f"Please shorten the title of {here_} to 60 characters or less (title tag).")))
     else:
         ok()
@@ -521,9 +521,9 @@ def check_content(url, resp, soup, home):
         issues.append(_issue("meta_description", "Same short text for Google as the homepage", "MINOR", _todo(
             "It is a copy of the text on your homepage.", "Write one or two sentences that are only about this page.",
             f"Please give {here_} its own short text for Google (meta description).")))
-    elif len(desc) > DESC_MAX:
+    elif len(desc) > (120 if rd.wide(desc) > len(desc) / 2 else DESC_MAX):
         issues.append(_issue("meta_description", "The short text for Google is too long", "MINOR", _todo(
-            f"It is {len(desc)} characters long. Google may cut it off after about 155.", "Make it shorter, with the most important words first.",
+            f"It is {len(desc)} characters long. Google may cut it off after about {100 if rd.wide(desc) > len(desc) / 2 else 155}.", "Make it shorter, with the most important words first.",
             f"Please shorten the text for Google on {here_} to 155 characters (meta description).")))
     else:
         ok()

@@ -475,7 +475,8 @@ def site_text(s, n=70):
     s = LINKISH.sub("", LINKISH.sub("", s))
     s = re.sub(r"[\"\u201c\u201d\u201e\u201f\u00ab\u00bb\u2033\uff02]", "'", s)
     s = re.sub(r"(?<=\w)@(?=\w)", " at ", s)
-    s = re.sub(r"\s+", " ", s).strip().lstrip("#|>-+= ").strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"^(?:[#|>=\- ]|\+(?!\d))+", "", s).strip()                     # "+48 22 555..." is a number, "+ x" a list
     return s if len(s) <= n else s[:n - 3].rstrip() + "..."
 
 
@@ -589,6 +590,8 @@ def _s_tel(v, f, kind, ev):
         return 1, f"We found {_s(len(v), 'call link')} on your homepage."
     if f.get("hidden"):
         return None, "the only call link is in a part of your homepage that is hidden at first, for example a menu that opens on phones"
+    if f.get("chat"):
+        return None, "your number opens WhatsApp, not a call. That is fine if your customers use it"
     if f.get("phones"):
         return 0, f"Your homepage shows {site_text(f['phones'][0], 30)}, but it isn't a call link. Some phones make plain numbers work by themselves. Others don't." + \
             (" The link behind it has no number in it." if f.get("dead") else "")
@@ -602,6 +605,10 @@ def _s_tel(v, f, kind, ev):
             "Please add our phone number to the homepage as text that starts a call when people tap it (a tel: link).")}
 
 
+def _wide(s):
+    return sum(1 for c in str(s)[:2000] if unicodedata.east_asian_width(c) in "WF")
+
+
 def _s_title(v, f, kind, ev):
     t, n = v["title"], v["len"]
     said = site_text(t)
@@ -609,21 +616,24 @@ def _s_title(v, f, kind, ev):
         return 0, "Your homepage has no title."
     if f.get("generic") or t.strip().lower() in ("home", "home page", "homepage", "welcome", "untitled"):
         return 0.5, f'Your homepage title is "{said}". It doesn\'t say who you are or what you do.'
-    if n < 20:
+    room, cut = n + _wide(t), 30 if _wide(t) > n / 2 else 60         # one Chinese or Japanese character takes the room of two
+    if room < 20:
         return 0.5, f'Your homepage title is "{said}". That is only {n} characters. There is room to say what you do and where.'
-    if n > 65:
-        return 0.5, f'Your homepage title is {n} characters long. Google often cuts titles off after about 60. It starts with "{said}".'
+    if room > 65:
+        return 0.5, f'Your homepage title is {n} characters long. Google often cuts titles off after about {cut}. It starts with "{said}".'
     return 1, f'Your homepage title is "{said}". At {n} characters, the length is fine.'
 
 
 def _s_description(v, f, kind, ev):
     n = v["len"]
+    wide = _wide(v.get("description") or "")
+    room, most, limit, cut = (n + wide, 100, 120, 100) if wide > n / 2 else (n + wide, 150, 160, 155)
     if not n:
         return 0, "Your homepage gives Google no short text about your business (meta description)."
-    if n < 50:
-        return 0.5, f"Your short text for Google is only {n} characters. There is room for about 150."
-    if n > 160:
-        return 0.5, f"Your short text for Google is {n} characters. Google may cut it off after about 155."
+    if room < 50:
+        return 0.5, f"Your short text for Google is only {n} characters. There is room for about {most}."
+    if n > limit:
+        return 0.5, f"Your short text for Google is {n} characters. Google may cut it off after about {cut}."
     return 1, f"Your homepage gives Google a short text about your business. Its length is fine ({n} characters)."
 
 
@@ -1093,6 +1103,8 @@ def score(ev):
                 put(cid, 1, f"There is a list of who may send email for {dom}. It points to another list, and we did not open that one (SPF, redirect).")
             elif not v["all"]:
                 put(cid, 0.5, f"The list of who may send email for {dom} has no ending, so it does not say what to do with other senders (SPF, no all at the end).")
+            elif (v.get("lookups") or 0) > 10:
+                put(cid, 0.5, f"The list of who may send email for {dom} asks mail services to look up {v['lookups']} other names. The limit is 10, so they may treat the whole list as broken (SPF).")
             elif v["all"] == "?all":
                 put(cid, 0.5, f"The list of who may send email for {dom} does not say what to do with other senders (SPF, ?all).")
             else:
@@ -1108,8 +1120,11 @@ def score(ev):
                         "Our domain has more than one rule for fake email. Please keep the right one and delete the rest (DMARC records at _dmarc)."))
             elif v["policy"] in ("quarantine", "reject"):
                 put(cid, 1, f"There is a rule against fake email for {dom}. It asks mail services to {'send it to spam' if v['policy'] == 'quarantine' else 'turn it away'} (DMARC, {v['policy']}).")
+            elif v["policy"] == "none":
+                put(cid, 0.5, f"There is a rule against fake email for {dom}, but it only watches and stops nothing (DMARC, p=none).")
             else:
-                put(cid, 0.5, f"There is a rule against fake email for {dom}, but it only watches and stops nothing (DMARC, p={site_text(v['policy'], 20) or 'missing'}).")
+                put(cid, 0.5, f"There is a rule against fake email for {dom}, but it doesn't say what to do with it in words mail services know. So it stops nothing (DMARC, p=).",
+                    title="Your rule against fake email stops nothing (DMARC)")
         elif cid == "8.7":
             put(cid, 1, f"We found the key that signs your email as yours (DKIM, under the name {v['selector']}).")
     cats = {}
