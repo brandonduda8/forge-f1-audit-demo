@@ -18,8 +18,13 @@ Order of work: the homepage, everything that can be read from it, then /robots.t
 before any other address), then the network checks. If time runs out half way, what was read
 from the homepage is already recorded.
 
---light: a polite prospect check. Exactly three requests: the homepage, /robots.txt and
-/sitemap.xml.
+--light: a polite prospect check of three addresses: the homepage, /robots.txt and /sitemap.xml.
+When the homepage's address forwards, each hop is one more (counted) request; the other two are not
+followed anywhere. It reads one page, so whatever could be on another page is "the full report looks
+for this", never a fault.
+
+Rows about what the site says (4.3, 4.5, 4.6, 5.2, 6.1, 6.2, 6.5) look for wordings we know. True
+means the site says it. False only means that we didn't spot it, and never costs anything.
 
 Never invents: every value traces to something this run fetched.
 """
@@ -34,7 +39,7 @@ import f1_pages
 import f1_read as rd
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Forge-F1-Audit/1.0 (+public-audit)"
-MAX_RESOURCES = 150
+MAX_RESOURCES = 60                   # files of the homepage weighed (the sales page's promise)
 MAX_LINKS = 25                       # links to the site's own pages opened (the sales page's promise)
 MAX_OUTSIDE = 8                      # links to other websites opened
 CRAWL = 5                            # pages of the site read in full
@@ -42,6 +47,7 @@ BIG_IMAGE = 500 * 1024
 SLOW_MS = 600                        # a slower first answer is timed again (full run only)
 # requests kept back for checks that run after the links and the files
 RESERVE_FOR_PROBES = 3
+HOMEPAGE_TIMEOUT = 30
 
 LIGHT_SKIPPED = {
     "1.5": "the free check doesn't open the page's files",
@@ -59,8 +65,10 @@ CONTENT_ROWS = ("1.5", "1.6", "1.7", "2.4", "3.3", "3.4", "3.5-linked", "4.1", "
 # rows that look for English wording
 WORDING_ROWS = ("4.3", "4.5", "4.6", "5.2", "6.1", "6.2", "6.5")
 R_LANGUAGE = "the page isn't in English, and our checker only understands English"
+R_MANY_FILES = f"our checker weighs {MAX_RESOURCES} files at most, and we took the ones that load first"
 R_TIME = "our checker hit its time or request limit before this check"
 # networks and services that turn every checker away, so opening the link would prove nothing
+COOKIE_NOTE = re.compile(r"cookie|consent|onetrust|gdpr|cky-|skip-link|skip-to", re.I)
 CLOSED_DOORS = re.compile(r"(^|\.)(facebook|fb|instagram|linkedin|twitter|x|tiktok|youtube|youtu|yelp|pinterest|nextdoor|threads|google|goo|g|apple|"
                           r"bbb|angi|angieslist|homeadvisor|thumbtack|houzz|amazon|tripadvisor|opentable|doordash|ubereats|grubhub|whatsapp|wa|"
                           r"m|messenger|snapchat|reddit|etsy|ebay|paypal|venmo|zillow|indeed|calendly)\.(com|net|me|be|gl|page|co|app)$", re.I)
@@ -74,19 +82,33 @@ def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 def ttfb(url):
-    t0 = time.time()
+    """(answer, milliseconds a visitor waits for the first of it, None) or (None, None, why). The time spent on
+    being sent on from one address to the next is part of the wait."""
     try:
-        r = requests.get(url, headers={"User-Agent": UA}, timeout=30, allow_redirects=True)
-        ttfb_ms = r.elapsed.total_seconds() * 1000
-        return r, ttfb_ms, t0
-    except Exception:
-        return None, None, t0
+        r = requests.get(url, headers={"User-Agent": UA, **f1_net.PLAIN}, timeout=HOMEPAGE_TIMEOUT, allow_redirects=True)
+        hops = getattr(r, "history", None) or []
+        return r, (r.elapsed.total_seconds() + sum(h.elapsed.total_seconds() for h in hops)) * 1000, None
+    except Exception as e:                           # noqa: BLE001 - sorted into plain words
+        return None, None, _why_closed(e)
 
 
-def cert_info(host, timeout=8):
+def _why_closed(e):
+    s = f1_net._text_of(e).lower()
+    if "toomanyredirects" in s:
+        return "your address sends visitors on too many times or around in a circle, so your homepage never opens"
+    if "could not resolve" in s or "nameresolution" in s or "getaddrinfo" in s or "name or service not known" in s:
+        return "we could not find a website at this address. Please check the spelling"
+    if "timeout" in s or "timed out" in s:
+        return "your homepage did not answer in time"
+    if "refused" in s:
+        return "your website did not accept the connection"
+    return "your homepage did not open when we tried it"
+
+
+def cert_info(host, timeout=8, port=443):
     try:
         ctx = ssl.create_default_context()
-        with socket.create_connection((host, 443), timeout=timeout) as s:
+        with socket.create_connection((host, port), timeout=timeout) as s:
             with ctx.wrap_socket(s, server_hostname=host) as ss:
                 cert = ss.getpeercert()
                 exp = ssl.cert_time_to_seconds(cert["notAfter"])
@@ -118,9 +140,9 @@ def wire_bytes(r):
     return len(r.content)
 
 
-def page_facts(soup, url=""):
+def page_facts(soup, url="", text=None):
     """What one page of the site says, for the checks that look across the pages that were read."""
-    t = rd.PageText(soup.body or soup)
+    t = rd.page_text(soup) if text is None else text
     lic, lic_denied = rd.says_license(t)
     gua, _ = rd.says_guarantee(t)
     f = rd.forms(soup)
@@ -130,10 +152,10 @@ def page_facts(soup, url=""):
             "response": rd.says_response(t), "reviews": rd.says_reviews(soup, t), "about": rd.says_about(soup, t),
             "license": lic, "license_denied": lic_denied, "guarantee": gua,
             "form": "contact" in f["kinds"] or bool(f["service"]), "form_kinds": f["kinds"], "service": f["service"],
-            "frame": f["frame"], "tel": any(rd.tel_ok(a["href"]) for a in rd.tel_links(soup)),
-            "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup)[0],
+            "frame": f["frame"], "drawn": f["drawn"] or "unclear" in f["kinds"], "tel": bool(rd.call_buttons(soup)),
+            "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup, url)[0],
             "mail": rd.shows_mail(soup, t),
-            "next_step": rd.has_next_step(soup)}
+            "next_step": rd.has_next_step(soup, t)}
 
 
 def same_site_links(soup, base, net):
@@ -165,8 +187,9 @@ def measure(name, url, outdir, light=False):
         ev["fatal"] = why
         return save()
 
-    r, ttfb_ms, _ = ttfb(url)
+    r, ttfb_ms, why = ttfb(url)
     if r is None:
+        ev["fatal_reason"] = why                     # the runner tells the visitor this
         return fatal("homepage unreachable")
     final = r.url
     ev["homepage_status"] = r.status_code
@@ -179,13 +202,25 @@ def measure(name, url, outdir, light=False):
     if landlord:
         return fatal(f"the address leads to a page on {landlord}, not to a website of your own")
     ctype = str(r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-    if ctype and ("html" not in ctype and not ctype.startswith("text/")) and not looks_html(r.text):
+    if f1_net.packed(r):
+        return fatal(f"your website sends its homepage packed in a way our checker can't open, although we asked for a plain one "
+                     f"(compression: {f1_pages.quoted(r.headers.get('Content-Encoding'), 20)})")
+    raw = f1_net.text_of(r)
+    if ctype and "html" not in ctype and not looks_html(raw):
         return fatal(f"the address opens a file, not a web page ({f1_pages.quoted(ctype, 40)})")
-    soup = f1_pages.page_soup(r)
-    if rd.is_bot_check(soup, r.text):
+    try:
+        soup = f1_pages.page_soup(r, f1_pages.HOME_TAGS)
+    except f1_pages.TooManyTags:
+        return fatal("your homepage is too big for our checker: its code has more pieces than we can take apart")
+    if rd.is_bot_check(soup, raw):
         return fatal("your website asked our checker to prove that it is human, so we never saw your homepage (bot-check page)")
     if urlparse(final).path.rstrip("/").endswith("/password") and soup.find("input", type="password") is not None:
         return fatal("the shop isn't open to visitors yet: it asks for a password")
+    nothing = rd.nothing_there(soup, raw)
+    if nothing:
+        return fatal({"blank": "your homepage opens, but it is empty: there is nothing on it to check",
+                      "data": "the address opens data meant for a program, not a web page",
+                      "garbled": "your homepage opens, but our checker can't make out any text in it"}[nothing])
     stand_in = rd.placeholder(soup)
     if stand_in:
         return fatal(f'the address shows a stand-in page instead of a business website. It says "{f1_pages.quoted(stand_in, 60)}"')
@@ -197,6 +232,8 @@ def measure(name, url, outdir, light=False):
     except Exception as e:                           # noqa: BLE001 - out of time or memory: keep what was read
         run.cut_short(e)
     run.finish()
+    run = None                                       # it keeps the links it found
+    f1_pages.let_go(soup)                            # the other pages come next: never hold two pages taken apart
     save()
     print("wrote", path)
     return ev
@@ -231,42 +268,42 @@ class _Run:
 
     def homepage(self):
         soup, put = self.soup, self.put
-        self.text = text = rd.PageText(soup.body or soup)
-        self.home = page_facts(soup, self.final)
+        self.text = text = rd.page_text(soup)
+        self.home = page_facts(soup, self.final, text)
         self.limited = self.home["limited"]
         if self.limited:
             self.ev["limited"] = dict(self.limited)
-        types = rd.schema_types(soup)
+        items, unreadable = rd.json_ld(soup)
+        types = rd.schema_types(soup, items)
         self.ev["kind"] = rd.business_kind(soup, text, types) if not self.limited else {"id": "unknown", "from": ""}
 
-        put("1.1", round(self.ttfb_ms, 0), "the time until your homepage started to answer, from one server of ours",
-            "timed once", tries=1)
+        self._ttfb_row(self.ttfb_ms, 1)
         put("2.1", *self._viewport(soup))
-        tel = [a["href"] for a in rd.tel_links(soup) if rd.tel_ok(a["href"])]
-        tel += [m.group(0) for el in soup.find_all(onclick=True)
-                for m in [re.search(r"tel:\+?[\d().\- ]{7,}", str(el["onclick"]))] if m]
+        calls = rd.call_buttons(soup)
+        self.calls = [(el, t) for el, t in calls if not rd.in_unseen(el)]
         phones = rd.phones_in(text)
-        put("2.4", tel, "phone links in the homepage's code", phones=phones[:3],
-            dead=sum(1 for a in rd.tel_links(soup) if not rd.tel_ok(a["href"])))
+        put("2.4", [t[:60] for _el, t in self.calls][:20], "phone links in the homepage's code", phones=[p[:40] for p in phones[:3]],
+            dead=sum(1 for a in rd.tel_links(soup) if not rd.tel_ok(a["href"])), hidden=len(calls) - len(self.calls),
+            chat=bool(phones) and rd.opens_whatsapp(soup, phones), maybe=self._maybe_phone(phones))
         title = rd.page_title(soup)
         md = rd.meta(soup, "description")
         md = rd.squash(str(md.get("content") or "")) if md else ""
-        put("3.1", {"title": title, "len": len(title)}, "the title in the homepage's code", generic=rd.generic_title(title))
+        put("3.1", {"title": title[:300], "len": len(title)}, "the title in the homepage's code", generic=rd.generic_title(title))
         put("3.2", {"description": md[:200], "len": len(md)}, "the description in the homepage's code")
         h1s = rd.main_headings(soup)
-        put("3.3", {"h1_count": len(h1s), "h1s": h1s[:5]}, "the main headlines in the homepage's code (H1)",
+        put("3.3", {"h1_count": len(h1s), "h1s": [h[:200] for h in h1s[:5]]}, "the main headlines in the homepage's code (H1)",
             all=len(soup.find_all("h1")))
-        put("3.4", types, "the business details in the homepage's code (schema.org)", unreadable=rd.json_ld(soup)[1])
+        put("3.4", types, "the business details in the homepage's code (schema.org)", unreadable=unreadable)
         put("3.5-linked", bool(rd.map_link(soup)), "links to, or a map from, Google on the homepage", how=rd.map_link(soup))
         put("3.7", {"https": self.final.startswith("https://"), "cert": None}, "the address the homepage was finally served from",
             given=self.url)
-        self._phone_row()
+        self._phone_row(phones)
         found = []
         for f in soup.find_all("form"):
-            fields = [i.get("name") or i.get("type") for i in f.find_all(["input", "textarea", "select"])]
-            found.append({"action": f.get("action"), "fields": fields[:12], "n_fields": len(fields)})
+            fields = [str(i.get("name") or i.get("type") or "")[:60] or None for i in f.find_all(["input", "textarea", "select"], limit=50)]
+            found.append({"action": str(f["action"])[:200] if f.get("action") is not None else None, "fields": fields[:12], "n_fields": len(fields)})
         put("4.2", {"n_forms": len(found), "forms": found[:3]}, "forms and embedded form services in the page's code (never submitted)")
-        stock = [u for _k, u, _l in rd.page_files(soup) if rd.is_stock(urljoin_ok(self.base, u))]
+        stock = [u[:300] for _k, u, _l in rd.page_files(soup) if rd.is_stock(urljoin_ok(self.base, u))]
         alts = [i.get("alt") or "" for i in soup.find_all("img")]
         put("6.3", {"n_images": len(alts), "with_alt": sum(1 for a in alts if a.strip()), "known_stock_urls": stock},
             "picture addresses and file names that belong to stock-photo libraries")
@@ -281,44 +318,74 @@ class _Run:
         ok, why = rd.viewport(soup)
         return ok, "the phone setting in the homepage's code (viewport tag)", why
 
-    def _phone_row(self):
-        """4.1: is there a phone number where people look first?"""
+    def _ttfb_row(self, ms, tries):
+        hops = getattr(self.r, "history", None) or []
+        self.put("1.1", round(ms, 0), "the time until your homepage started to answer, from one server of ours",
+                 "timed once" if tries == 1 else f"the fastest of {tries} tries", tries=tries, hops=len(hops),
+                 hop_ms=round(sum(h.elapsed.total_seconds() for h in hops) * 1000))
+
+    def _maybe_phone(self, phones):
+        """Figures behind a word like "Phone" in a shape we don't know: we can't say that there is no number."""
+        return not phones and bool(re.search(r"\b(?:phone|tel|telephone|call(?: us)?|t)\b[:. ]{1,3}[+(]?\d[\d ()./-]{6,}\d", self.text.low))
+
+    def _phone_row(self, everywhere):
+        """4.1: is there a phone number where people look first? "First" goes by the order of the page's code."""
         soup = self.soup
-        heads = [h for h in soup.find_all("header") if h.find_parent(["article", "section", "aside", "footer"]) is None] or \
-                [h for h in soup.find_all(attrs={"role": "banner"})]
-        top_text = rd.PageText(soup.body or soup, skip=("footer", "nav") if heads else ("footer",)).head(600 if heads else 1500)
-        sample = [p for h in heads for p in rd.phones_in(rd.PageText(h))]
-        sample += [p for p in rd.phones_in(top_text) if p not in sample]
+        heads = [h for h in soup.find_all("header", limit=50) if h.find_parent(["article", "section", "aside", "footer"]) is None and not rd.in_unseen(h)] or \
+                [h for h in soup.find_all(attrs={"role": "banner"}, limit=5) if not rd.in_unseen(h)]
+        h1 = soup.find("h1")
+
+        def not_first(n):
+            """What stands in the code before a visitor's first view: menus and cookie notes are not text to read past."""
+            if n.name == "footer" or COOKIE_NOTE.search(" ".join([str(n.get("id") or "")] + (n.get("class") or []))[:300]):
+                return True
+            return n.name == "a" and not re.match(r"\s*(tel|callto):", str(n.get("href") or ""), re.I) and not rd.find_phones(n.get_text(" ")[:120])
+        top = rd.PageText(soup.body or soup, drop=not_first, limit=20_000)
+        # up to the headline and a little below it
+        title = rd._tidy(h1.get_text(" ")[:200]).split("\n")[0][:40] if h1 is not None else ""
+        room = min(2500, max(600 if heads else 1000, (top.spaced.find(title) if title else 0) + 500))
+        sample = [p for h in heads for p in rd.phones_in(rd.PageText(h, limit=5000))]
+        sample += [p for p in rd.find_phones(top.spaced[:room]) + rd.find_phones(top.joined[:room]) if p not in sample]
         shown = bool(sample)
         if not shown:
-            links = [a for h in heads for a in rd.tel_links(h)]
-            h1 = soup.find("h1")                     # call buttons above the main heading or right under it
+            # call buttons in the header, or above the headline, or right under it
+            links = {id(el) for h in heads for el in h.find_all(True)} if heads else set()
             if h1 is not None:
-                links += [a for a in h1.find_all_previous("a", href=True) + h1.find_all_next("a", href=True, limit=3)
-                          if a.find_parent("footer") is None]
+                links |= {id(e) for e in h1.find_all_previous(["a", "button"], limit=300)} | {id(e) for e in h1.find_all_next(["a", "button"], limit=3)}
             elif not heads:
-                links = [a for a in rd.tel_links(soup) if a.find_parent("footer") is None][:2]
-            shown = any(rd.tel_ok(a["href"]) and rd.shows_phone(a) for a in links)
-        everywhere = rd.phones_in(self.text)
-        self.put("4.1", {"phone_in_header_or_hero": shown, "sample": (sample or everywhere)[:3]},
-                 "phone numbers and call links at the top of the homepage",
-                 elsewhere=bool(everywhere) or self.home["tel"],
+                links = {id(el) for el, _t in self.calls[:2]}
+            shown = any(id(el) in links and el.find_parent("footer") is None and rd.shows_phone(el) for el, _t in self.calls)
+        self.put("4.1", {"phone_in_header_or_hero": shown, "sample": [p[:40] for p in (sample or everywhere)[:3]]},
+                 "phone numbers and call links near the top of the homepage's code",
+                 elsewhere=bool(everywhere) or bool(self.calls), hidden=self.home["tel"] and not self.calls,
+                 maybe=self._maybe_phone(everywhere),
                  other_ways=self.home["form"] or self.home["mail"] or bool(self.home["booking"]))
+
+    def _more_pages(self):
+        """Does the homepage link to other pages of the site, where the full report could still find something?"""
+        if not hasattr(self, "_more"):
+            own, _out, _bad = same_site_links(self.soup, self.base, self.net)
+            self._more = [u for u in own if not is_home(u, {self.final, self.url})]
+        return self._more
 
     def _wording_rows(self):
         """Rows about what the site says. Judged over every page that was read."""
-        put, all_pages = self.put, [self.home] + [p for p in self.pages if not p["limited"] and not p["not_found"]]
+        all_pages = [self.home] + [p for p in self.pages if not p["limited"] and not p["not_found"]]
         n = len(all_pages)
         where = "on your homepage" if n == 1 else f"on your homepage or the {f'{n - 1} other pages' if n > 2 else 'other page'} we read"
         def any_(k): return any(p[k] for p in all_pages)
         m = "the wording of the pages that were read"
-        put("4.5", any_("response"), m, where=where)
-        put("4.6", {"hours_stated": any_("hours"), "service_area_stated": any_("area")}, m, where=where, address=any_("address"),
-            hours_link=any(rd.HOURS_LINK.search(rd.squash(a.get_text(" ", strip=True)).lower()) for a in self.soup.find_all("a")))
-        put("5.2", any_("reviews"), m, where=where)
-        put("6.1", any_("about"), m, where=where)
-        put("6.2", any_("license"), m, where=where, denied=any_("license_denied"))
-        put("6.5", any_("guarantee"), m, where=where)
+
+        def put(cid, value, **facts):
+            # the free check doesn't open the other pages, where it may well be
+            self.put(cid, value, m, where=where, later=self.light and bool(self._more_pages()), **facts)
+        put("4.5", any_("response"))
+        put("4.6", {"hours_stated": any_("hours"), "service_area_stated": any_("area")}, address=any_("address"),
+            hours_link=any(rd.HOURS_LINK.search(rd.squash(a.get_text(" ", strip=True)[:200]).lower()) for a in self.soup.find_all("a")))
+        put("5.2", any_("reviews"))
+        put("6.1", any_("about"))
+        put("6.2", any_("license"), denied=any_("license_denied"))
+        put("6.5", any_("guarantee"))
 
     # ------------------------------------------------------------ everything that asks the site for more
 
@@ -348,34 +415,38 @@ class _Run:
 
     def _get(self, url, timeout=8):
         """One of the site's own service files. (status or None, text)."""
-        if self.light:
+        if self.light:                               # three addresses and no more: a file that forwards is not followed
             try:
-                r = requests.get(url, headers={"User-Agent": UA}, timeout=timeout)
-                return r.status_code, (r.text or "")
+                r = requests.get(url, headers={"User-Agent": UA, **f1_net.PLAIN}, timeout=timeout, allow_redirects=False)
             except Exception:                        # noqa: BLE001
                 return None, ""
-        r, _why = self.net.page(url, timeout=timeout)
-        return (r.status_code, r.text or "") if r is not None else (None, "")
+        else:
+            r, _why = self.net.page(url, timeout=timeout)
+        if r is None:
+            return None, ""
+        return r.status_code, "" if f1_net.packed(r) else f1_net.text_of(r)
 
     def _robots(self):
-        """/robots.txt, once, before any other address on the site, and obeyed from here on (full run)."""
+        """/robots.txt, once, before any other address on the site, and obeyed from here on."""
         self.robots_status, text = self._get(urljoin(self.final, "/robots.txt"))
-        if self.robots_status == 200 and not looks_html(text):
+        page = self.robots_status == 200 and looks_html(text)
+        rules, self.robots_why = f1_pages.robots_verdict(self.robots_status, text, page)
+        self.net.rules = rules if rules is not None else [(False, "/")]        # nobody knows what it asks: stay out
+        if self.robots_status == 200 and not page:
             self.robots_text = text
-            self.net.rules = f1_pages.parse_robots(text)
-        elif self.robots_status == 200:
+        elif page:
             self.robots_status = "a web page"        # the site answers every address with a page
 
     def _sitemap(self):
         def real(st, text):
             return st == 200 and not looks_html(text)
         named = []
-        for s in f1_pages.robots_sitemaps(self.robots_text):
-            full, _bad = f1_net.join(urljoin(self.final, "/robots.txt"), s)
+        for s in f1_pages.robots_sitemaps(self.robots_text)[:20]:
+            full, _bad = f1_net.join(urljoin(self.final, "/robots.txt"), s[:2000])
             if full:
                 named.append(full)
         main = urljoin(self.final, "/sitemap.xml")
-        skipped = not self.light and not self.net.allowed(main)
+        skipped = not self.net.allowed(main)
         st, text = (None, "") if skipped else self._get(main)
         found = main if real(st, text) else None
         if st == 200 and not found:
@@ -397,28 +468,41 @@ class _Run:
             home_path = urlparse(self.final).path or "/"
             if not f1_pages.robots_allowed(f1_pages.parse_robots(self.robots_text, "googlebot"), home_path):
                 blocked.append("robots.txt")
-        robots_meta = " ".join(str(m.get("content") or "") for m in self.soup.find_all("meta")
-                               if str(m.get("name") or "").strip().lower() in ("robots", "googlebot")).lower()
-        if re.search(r"\b(noindex|none)\b", robots_meta) or f1_pages.header_noindex(self.r):
+        if f1_pages.tag_noindex(self.soup) or f1_pages.header_noindex(self.r):
             blocked.append("noindex")
         self.put("3.8", {"robots": self.robots_status, "sitemap_xml": st, "sitemap_index_guess": guess},
                  "the usual addresses for a list of pages and for rules for robots (sitemap.xml, robots.txt)",
-                 found=found, named=named[:3], blocked=blocked, skipped=skipped, accounted=True)
+                 found=found, named=[n[:300] for n in named[:3]], blocked=blocked, skipped=skipped, accounted=True, light=self.light,
+                 robots_why=self.robots_why)
 
     def _time_again(self):
-        """A slow first answer can be a sleeping server or a busy moment: time it twice more and keep the best."""
+        """A slow first answer can be a sleeping server or a busy moment: time it twice more, from the address that
+        was typed in and through every hop, and keep the best."""
         best, tries = self.ttfb_ms, 1
         for _ in range(2):
             if self.net.time_left() < 40 or self.net.room() < 60:
                 break
-            a, _final = self.net._follow("GET", self.final, 15)
-            if isinstance(a, f1_net.Answer):
+            ms, cur = 0.0, self.url
+            for _hop in range(f1_net.MAX_HOPS + 1):
+                try:
+                    a = self.net._open("GET", cur, 15)
+                except Exception:                    # noqa: BLE001 - this try tells us nothing
+                    ms = None
+                    break
+                ms += a.elapsed.total_seconds() * 1000
+                loc = str(a.headers.get("Location") or "").strip()[:4000] if a.status_code in f1_net.REDIRECT else ""
+                f1_net._close(a)
+                if not loc:
+                    break
+                cur = f1_net.join(cur, loc)[0]
+                if not cur:
+                    ms = None
+                    break
+            if ms is None:
                 break
             tries += 1
-            best = min(best, a.elapsed.total_seconds() * 1000)
-            f1_net._close(a)
-        self.put("1.1", round(best, 0), "the time until your homepage started to answer, from one server of ours",
-                 "timed once" if tries == 1 else f"the fastest of {tries} tries", tries=tries)
+            best = min(best, ms)
+        self._ttfb_row(best, tries)
 
     def _certificate(self):
         row = self.C["3.7"]
@@ -440,12 +524,12 @@ class _Run:
         crawl = [u for u in useful if not rd.LEGAL_PATH.search(rd.words_of_path(urlparse(u).path))
                  and re.search(r"(/|\.(html?|php|aspx?|cfm|jsp)|/[^./]*)$", urlparse(u).path or "/", re.I)][:CRAWL]
         got = net.many(net.page, [u for u in crawl if not is_home(u, homes)], 12, workers=4)
-        known, facts, unread = {}, {}, []            # known: address -> Answer
+        known, facts = {}, {}                        # known: address -> Answer
         for u in crawl:
             if is_home(u, homes):
                 known[u], facts[u] = f1_net.Answer(u, "ok", 200), self.home
                 continue
-            r, why = got.get(u) or (None, f1_net.Answer(u, "unsure", why=f1_net.W_TIME))
+            r, why = got.pop(u, None) or (None, f1_net.Answer(u, "unsure", why=f1_net.W_TIME))
             known[u], page = read_page(u, r, why)
             if page:
                 facts[u] = page
@@ -473,6 +557,7 @@ class _Run:
             if a.verdict == "ok" and a.body:
                 try:
                     s = f1_pages.soup_of(a.body)
+                    a.body = b""
                     if rd.is_bot_check(s):
                         a = f1_net.Answer(u, "unsure", a.status, "it asked our checker to prove that it is human (bot check)")
                     elif rd.says_not_found(s):
@@ -491,9 +576,10 @@ class _Run:
             k = rd.contact_rank(a, u)
             if k is not None and not is_home(u, {self.final, self.url}):
                 ranked.append((k, i, u))
-        links = [u for _k, _i, u in sorted(ranked)]
+        links = [u for k, _i, u in sorted(ranked) if k < rd.SOFT]
+        maybe = [u for k, _i, u in sorted(ranked) if k == rd.SOFT]
         info = {"links": links[:3], "target": None, "state": "none"}
-        service, address = rd.booking_link(self.soup)
+        service, address = rd.booking_link(self.soup, self.final)
         if links:
             open_ = [u for u in links if self.net.allowed(u)]
             u = open_[0] if open_ else links[0]
@@ -508,18 +594,25 @@ class _Run:
             info.update(state=a.verdict, why=a.why, status=a.status)
             if page:
                 info.update(ok=bool(page["form"] or page["tel"] or page["mail"] or page["booking"] or page["phone"]),
-                            form=page["form"], limited=page["limited"], frame=bool(page["frame"]))
+                            form=page["form"], limited=page["limited"], frame=bool(page["frame"]), drawn=bool(page["drawn"]))
         elif service:
-            info.update(state="service", service=service, target=address)
+            info.update(state="service", service=service, target=address[:300])
         else:
+            # "Find us", "About": nobody called it the contact page, so it only counts when it does help
+            for u in maybe + [u for u in facts if u not in maybe]:
+                page = facts.get(u)
+                if page and page is not self.home and not page["limited"] and (page["form"] or page["tel"] or page["mail"] or page["phone"]):
+                    info.update(state="ok", target=u, ok=True, form=page["form"])
+                    break
+        if info["state"] == "none":
             for u, a in outside.items():
-                if rd.contact_rank(a, u) is not None and rd.social_net(u) is None:
+                if rd.is_contact(a, u) and rd.social_net(u) is None:
                     info.update(state="outside", target=u)
                     break
         self.contact = info
         good = bool(info.get("ok")) or info["state"] == "service"
         self.put("4.4", {"steps_to_send": 2 if good else "unverifiable", "contact_links": links[:3], "form_or_tel_on_target": good},
-                 "the homepage, then its contact, quote or booking link", accounted=True, contact=info,
+                 "the homepage, then its contact, quote or booking link", accounted=True, contact=info, more=len(own),
                  home_form=self.home["form"], home_tel=self.home["tel"], home_mail=self.home["mail"], home_phone=self.home["phone"])
 
     def _form_facts(self):
@@ -527,16 +620,13 @@ class _Run:
         row = self.C["4.2"]
         contact = dict(self.contact)
         if not contact:
-            link = None
-            for a in self.soup.find_all("a", href=True):
-                full, _bad = f1_net.join(self.base, a["href"])
-                if full and not is_home(full, {self.final, self.url}) and rd.contact_rank(a, full) is not None and \
-                        rd.social_net(full) is None:
-                    link = full
-                    break
+            # the free check: a form may be on any page it doesn't open
+            links = [(f1_net.join(self.base, a["href"])[0], a) for a in self.soup.find_all("a", href=True)]
+            links = [(u, a) for u, a in links if u and not is_home(u, {self.final, self.url}) and rd.social_net(u) is None]
+            link = next((u for u, a in links if rd.is_contact(a, u)), None) or next(iter(self._more_pages()), None)
             contact = {"state": "unread" if link else "none", "target": link}
-        row["facts"] = {"kinds": self.home["form_kinds"], "service": self.home["service"], "frame": self.home["frame"],
-                        "booking": rd.booking_link(self.soup)[0], "contact": contact,
+        row["facts"] = {"kinds": self.home["form_kinds"], "service": self.home["service"], "frame": self.home["frame"], "drawn": self.home["drawn"] or any(p["drawn"] for p in self.pages),
+                        "booking": self.home["booking"], "contact": contact,
                         "elsewhere": next((p["url"] for p in self.pages if p["form"]), None),
                         "phone": self.home["phone"] or self.home["tel"], "mail": self.home["mail"], "accounted": True}
 
@@ -547,19 +637,20 @@ class _Run:
         for kind, u, lazy in rd.page_files(self.soup):
             full, wrong = f1_net.join(self.base, u)
             if wrong:
-                bad.append(u)
+                bad.append(u[:300])
             elif full and "/cdn-cgi/" not in full:
                 k, l = files.get(full, (kind, lazy))
                 files[full] = (k, l and lazy)
         order = list(files)[:MAX_RESOURCES]
         blocked = [u for u in order if not net.allowed(u)]
         ask = [u for u in order if u not in blocked][:max(0, net.room())]
+        over = set(list(files)[MAX_RESOURCES:]) | (set(order) - set(blocked) - set(ask))
         ans = net.many(net.weigh, ask, 14)
         eager = late = 0
         unknown, floor, lost, reasons = [], False, [], {}
         images = []
         for u, (kind, lazy) in files.items():
-            a = ans.get(u) or f1_net.Answer(u, "unsure", why=f1_net.W_ROBOTS if u in blocked else f1_net.W_TIME)
+            a = ans.get(u) or f1_net.Answer(u, "unsure", why=f1_net.W_ROBOTS if u in blocked else R_MANY_FILES if u in over else f1_net.W_TIME)
             if kind == "img" and a.verdict != "gone":
                 images.append({"url": u, "bytes": a.size if a.verdict == "ok" else None, "status": a.status, "exact": a.exact})
             if a.verdict == "gone" and kind != "img" and not net.same_site(u):
@@ -601,14 +692,15 @@ class _Run:
         own, out = self.own_links, self.outside_links
         broken = [{"url": u, "status": known[u].status if known[u].status in f1_net.GONE else known[u].why}
                   for u in own + out if known[u].verdict == "gone"]
-        broken += [{"url": u, "status": "not a valid address"} for u in self.bad_links]
+        broken += [{"url": u[:300], "status": "not a valid address"} for u in self.bad_links]
         lost = getattr(self, "lost_files", [])
-        unsure = [{"url": u, "why": known[u].why, "down": known[u].down, "there": bool(known[u].status)} for u in own + out if known[u].verdict == "unsure"]
+        unsure = [{"url": u, "why": known[u].why, "down": known[u].down, "there": bool(known[u].status),
+                   "own": self.net.same_site(u), "robots": known[u].why == f1_net.W_ROBOTS} for u in own + out if known[u].verdict == "unsure"]
         opened = [u for u in own if known[u].verdict != "unsure"]
         self.put("6.6", {"checked": len(opened), "broken": broken + lost},
                  f"up to {MAX_LINKS} links to your own pages and {MAX_OUTSIDE} to other websites, each opened once, plus the page's files",
                  total=self.total_links, picked=len(own), left_alone=self.left_alone, outside=len(out), outside_opened=len([u for u in out if known[u].verdict != "unsure"]),
-                 unsure=unsure[:30], files=getattr(self, "checked_files", 0), accounted=True)
+                 unsure=sorted(unsure, key=lambda x: not x["own"])[:40], files=getattr(self, "checked_files", 0), accounted=True)
 
     def cut_short(self, e):
         """Time (or memory) ran out half way: stop the clock so the rest can be written down in peace."""
@@ -663,10 +755,16 @@ def read_page(u, r, why):
     ctype = str(r.headers.get("Content-Type") or "").lower()
     if ctype and "html" not in ctype:
         return f1_net.Answer(u, "ok", st), None
-    soup = f1_pages.page_soup(r)
-    if rd.is_bot_check(soup, r.text):
-        return f1_net.Answer(u, "unsure", st, "it asked our checker to prove that it is human (bot check)"), None
-    facts = page_facts(soup, u)
+    try:
+        soup = f1_pages.page_soup(r)
+    except f1_pages.TooManyTags:
+        return f1_net.Answer(u, "unsure", st, "the page is too large to read"), None
+    try:
+        if rd.is_bot_check(soup, f1_net.text_of(r)):
+            return f1_net.Answer(u, "unsure", st, "it asked our checker to prove that it is human (bot check)"), None
+        facts = page_facts(soup, u)
+    finally:
+        f1_pages.let_go(soup)
     if facts["not_found"]:
         return f1_net.Answer(u, "gone", st, 'it opens a "page not found" page'), None
     return f1_net.Answer(u, "ok", st), facts

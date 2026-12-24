@@ -241,6 +241,20 @@ test("report: the first things are the most important, then the quickest, from e
   assert.ok(text.includes("Urgent") && !/CRITICAL|MAJOR|MINOR/.test(text), "words an owner knows");
 });
 
+test("report: a suggestion is no problem: its own part, its own word, never among the first things", () => {
+  const f = (id, severity, extra) => ({ id, severity, title: "T" + id, measured: "m", why: "w", effort: "About 5 minutes.", fix: "Do it.", ...extra });
+  const rep = { categories: [{ name: "Reviews", score: null, weight: 10, note: "nothing to score" }, { name: "Speed", score: null, weight: 25, note: EVIL }],
+    findings: [f("1", "MINOR"), f("5.2", "MINOR", { suggestion: true })], sections: [], passed: [], not_measured: [] };
+  const text = R.renderReport(doc, { ...REPORT, report: rep }, cfg, SID).textContent;
+  assert.ok(text.includes("Do this first") && text.includes("What to fix, most important first (1)") && text.includes("Worth a look (1)"), text);
+  assert.ok(text.slice(0, text.indexOf("Score by area")).indexOf("T5.2") < 0, "not among the first things");
+  const worth = text.slice(text.indexOf("Worth a look"));
+  assert.ok(worth.includes(R.SUGGESTION_LINE) && worth.includes("SuggestionT5.2") && !worth.includes("Small fixT5.2"), worth);
+  assert.ok(text.includes("nothing to score") && text.includes("not checked"));
+  const only = R.renderReport(doc, { ...REPORT, report: { ...rep, findings: [f("5.2", "MINOR", { suggestion: true })] } }, cfg, SID).textContent;
+  assert.ok(only.includes("Nothing to fix") && !only.includes("What to fix"));
+});
+
 test("error messages come from text, with fallbacks", () => {
   assert.equal(A.friendlyStatusMessage(429, { ok: false, error: EVIL }), EVIL); // later set via textContent
   assert.match(A.friendlyStatusMessage(503, null), /busy/);

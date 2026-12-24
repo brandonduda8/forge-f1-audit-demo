@@ -35,7 +35,7 @@ def run_runner(mode, url, loopback=True):
 
 
 @pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.5", "172.16.3.4", "192.168.1.1", "169.254.169.254",
-                                "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "::ffff:127.0.0.1",
+                                "100.64.0.1", "0.0.0.0", "::1", "fc00::1", "fe80::1", "fec0::1", "feff::1", "::ffff:127.0.0.1",
                                 "224.0.0.1", "240.0.0.1"])
 def test_non_public_addresses_refused(ip, monkeypatch):
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)

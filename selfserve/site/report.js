@@ -42,6 +42,13 @@
   };
   var SEVERITY_LINE = "Urgent means: fix it this week. Important means: fix it this month. A small fix can wait until you have time.";
 
+  /* "We didn't spot it" is not "it isn't there" (audit_pipeline.SUGGESTION_LINE is the same sentence). */
+  var SUGGESTION_LINE = "These cost you nothing in your grade. We look for the usual words and can miss yours. So look for yourself first.";
+
+  function isSuggestion(f) {
+    return !!f && f.suggestion === true;
+  }
+
   /* A "fix" text is the steps, then this mark, then one message to send as it is (audit_pipeline.ASK). */
   var ASK = " Send this to your web person: ";
 
@@ -66,9 +73,9 @@
   function findingCard(doc, f) {
     var el = C.el;
     f = f || {};
-    var key = C.severityKey(f.severity);
+    var key = C.severityKey(isSuggestion(f) ? "MINOR" : f.severity);
     var card = el(doc, "article", { className: "finding sev-border-" + key });
-    var head = el(doc, "div", {}, [C.severityBadge(doc, f.severity)]);
+    var head = el(doc, "div", {}, [isSuggestion(f) ? el(doc, "span", { className: "sev sev-" + key, text: "Suggestion" }) : C.severityBadge(doc, f.severity)]);
     card.appendChild(head);
     card.appendChild(el(doc, "h3", { text: C.str(f.title, 300) }));
     var dl = el(doc, "dl");
@@ -144,7 +151,9 @@
     var rep = (data && data.report) || {};
     var site = C.str(data.site, 200) || "your website";
     var categories = Array.isArray(rep.categories) ? rep.categories : [];
-    var findings = Array.isArray(rep.findings) ? rep.findings : [];
+    var allFindings = Array.isArray(rep.findings) ? rep.findings : [];
+    var findings = allFindings.filter(function (f) { return !isSuggestion(f); });
+    var suggestions = allFindings.filter(isSuggestion);
     var sections = (Array.isArray(rep.sections) ? rep.sections : []).filter(function (x) { return x && typeof x === "object"; });
     var passed = Array.isArray(rep.passed) ? rep.passed : [];
     var notMeasured = Array.isArray(rep.not_measured) ? rep.not_measured : [];
@@ -221,7 +230,7 @@
         var w = C.num(c.weight);
         tbody.appendChild(el(doc, "tr", {}, [
           el(doc, "th", { text: C.str(c.name, 60), attrs: { scope: "row" } }),
-          el(doc, "td", { className: "num", text: s === null ? "not checked" : C.scoreText(c.score) + " of 100" }),
+          el(doc, "td", { className: "num", text: s === null ? (c.note === "nothing to score" ? c.note : "not checked") : C.scoreText(c.score) + " of 100" }),
           el(doc, "td", {}, [bar]),
           el(doc, "td", { className: "num", text: c.ungraded ? "not in grade" : (w === null ? "" : Math.round(w) + "%") })
         ]));
@@ -237,6 +246,14 @@
       fs.appendChild(el(doc, "p", { className: "muted", text: SEVERITY_LINE }));
       findings.forEach(function (f) { fs.appendChild(findingCard(doc, f)); });
       root.appendChild(fs);
+    }
+
+    // Words we looked for and didn't spot: no fault, and nothing in the grade
+    if (suggestions.length) {
+      var sg = section(doc, "Worth a look (" + suggestions.length + ")", "h-suggest");
+      sg.appendChild(el(doc, "p", { className: "muted", text: SUGGESTION_LINE }));
+      suggestions.forEach(function (f) { sg.appendChild(findingCard(doc, f)); });
+      root.appendChild(sg);
     }
 
     // Separate sections: accessibility; security and email trust
@@ -428,7 +445,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { isValidOrderId: isValidOrderId, orderIdFrom: orderIdFrom, renderReport: renderReport, renderPages: renderPages, pdfHref: pdfHref, findingCard: findingCard, splitFix: splitFix, firstThings: firstThings, GRADE_LINES: GRADE_LINES, ASK: ASK, init: init };
+    module.exports = { isValidOrderId: isValidOrderId, orderIdFrom: orderIdFrom, renderReport: renderReport, renderPages: renderPages, pdfHref: pdfHref, findingCard: findingCard, splitFix: splitFix, firstThings: firstThings, GRADE_LINES: GRADE_LINES, SUGGESTION_LINE: SUGGESTION_LINE, ASK: ASK, init: init };
   } else {
     init(document, window);
   }

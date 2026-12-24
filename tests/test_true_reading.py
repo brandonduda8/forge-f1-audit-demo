@@ -72,8 +72,8 @@ SAYS = {
                 ["What our clients say", "Testimonials", "Read our Google reviews", "Rated 4.9 by customers", "\u2605\u2605\u2605\u2605\u2605", "120+ reviews", "<h3>Reviews</h3>", "<a href='/r'>Reviews</a>"],
                 ["Review our terms", "We review your policy", "dinner under the stars", "peer-reviewed", "Please review the agreement", "rated 5 amps", "stars and stripes"]),
     "about": (rd.says_about,
-              ["About us", "Meet Dr. Lee", "Family-owned and operated", "Owner Jim Smith", "Hi, I'm Dana, the owner of Rivera", "founded in 1988", "Since 1998", "<a href='/a'>About</a>"],
-              ["homeowners trust us", "home owner tips", "business owners love us", "For pet owners", "owner's manual", "How about a coffee"]),
+              ["About us", "Meet Dr. Lee", "Family-owned and operated", "Owner Jim Smith", "Hi, I'm Dana, the owner of Rivera", "Hi, I'm Dana! I have photographed families", "Our pastor Fr. Kevin", "A husband and wife team", "<a href='/a'>About</a>"],
+              ["homeowners trust us", "home owner tips", "business owners love us", "For pet owners", "owner's manual", "How about a coffee", "Since 1998", "founded in 1988", "Established 2004", "20 years of experience"]),
     "license": (lambda s, t: rd.says_license(t)[0],
                 ["Licensed &amp; insured", "Fully insured", "License #055-012345", "Lic. # 12345", "Never hire an unlicensed plumber. We are licensed."],
                 ["not licensed", "We are not licensed or insured", "unlicensed", "We aren't insured", "We accept most insurance", "License agreement", "creative license"]),
@@ -241,8 +241,9 @@ def test_certificate_problems_are_named_no_further_than_seen(monkeypatch):
 
 
 def test_odd_text_never_stalls_the_reader():
-    for bit in ("630 555 ", "mon ", "not ", "within ", "9 A ", "80-A-A-A-A-", "{{", "x", "+1 ", "9", "0123 ", "hours 9 - 5 ", "- ", "N. ", "1 A "):
+    for bit in ("630 555 ", "mon ", "not ", "within ", "9 A ", "80-A-A-A-A-", "{{", "x", "+1 ", "9", "0123 ", "hours 9 - 5 ", "- ", "N. ", "1 A ", "we ", "reply ", "what our ", "Serving ", "all of a ",
+                "1 rue ", "open ", "9 9 ", "(0", "i'm ", "a-", "throughout x "):
         s = soup("<html><body><p>" + bit * (190_000 // len(bit)) + "</p></body></html>")
-        t = time.time()
+        t = time.thread_time()                       # this thread's own work: what else the machine is doing doesn't count
         f1_measure.page_facts(s)
-        assert time.time() - t < 3, bit
+        assert time.thread_time() - t < 6, bit

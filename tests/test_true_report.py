@@ -66,7 +66,7 @@ for label, shown in {"date": "Since 2024-12-25", "price": "From $6,305,550", "ZI
     case(f"not a phone: {label}", base((f'<a href="tel:+16305550123">{OLD}</a>', f"<p>{shown}</p>")), "4.1", "flag")
 case("number shown but not tappable", base(('href="tel:+16305550123"', 'href="/contact"')), "2.4", "flag", r"\(630\) 555-0123")
 case("call link with no number", base(("tel:+16305550123", "tel:")), "2.4", "flag")
-case("phone only in the footer", base((f'<a href="tel:+16305550123">{OLD}</a>', ""), ("About us</a>", "About us</a><footer>(630) 555-0123</footer>")), "4.1", "flag", "not at the top")
+case("phone only in the footer", base((f'<a href="tel:+16305550123">{OLD}</a>', ""), ("About us</a>", "About us</a><footer>(630) 555-0123</footer>")), "4.1", "flag", "further down")
 
 # --- d, f. links
 case("server refuses HEAD with 405", base(pages={("HEAD", "/about"): (405, {}, ""), ("HEAD", "/contact"): (501, {}, "")}), "6.6", "pass")
@@ -138,7 +138,7 @@ case("review our terms", base(("What our customers say", "Fees"), ("Great review
 case("homeowners are not the owner", base(("Family owned since 1998. ", "Homeowners trust us. "), ("About us</a>", "More</a>"), pages={"/about": "<p>call us now</p>"}), "6.1", "flag")
 case("hours 8:00 to 17:00", base(("8am - 5pm", "8:00 to 17:00")), "4.6", "pass")
 case("hours only on the contact page", base(("Open Mon-Fri 8am - 5pm. ", ""), pages={"/contact": CONTACT.replace("Call us today", "Mon-Sat 9-6")}), "4.6", "pass")
-case("no hours", base(("Open Mon-Fri 8am - 5pm. ", "Open to ideas. ")), "4.6", "flag", "not found")
+case("no hours", base(("Open Mon-Fri 8am - 5pm. ", "Open to ideas. ")), "4.6", "flag", "not spotted")
 case("wix.com is not a social page", base(("https://facebook.com/rivera", "https://www.wix.com/about")), "6.4", "flag")
 case("share button is not a profile", base(("https://facebook.com/rivera", "https://www.facebook.com/sharer/sharer.php?u=x")), "6.4", "flag")
 case("no guarantee", base((" All work guaranteed.", " We can not guarantee arrival times.")), "6.5", "flag")
@@ -337,12 +337,22 @@ def test_robots_is_read_first_once_and_obeyed_everywhere():
     assert r.raw["requests_made"] == len(paths)
 
 
-def test_without_a_usable_robots_file_the_check_carries_on():
-    for answer in ((404, {}, "no"), (500, {}, "no"), page("Home", "", "<p>User-agent: *</p>")):
+def test_one_rule_for_robots_everywhere():
+    """No file (any 4xx, or a web page in its place) is no rule. An error means nobody knows what it asks: we stay out, in every
+    part of the checker, and say so. That is how search engines read it (RFC 9309)."""
+    for answer in ((404, {}, "no"), (403, {}, "no"), (401, {}, "no"), page("Home", "", "<p>User-agent: *</p>")):
         site = Site(base(pages={"/robots.txt": answer}))
-        r = check(site)
+        r = check(site, "pro")
         site.close()
-        assert r.state("6.6") == "pass" and "/about" in [p for _m, p in site.seen]
+        assert r.state("6.6") == "pass" and "/about" in [p for _m, p in site.seen], answer
+        assert r.report["pages"] and all(p["passed"] for p in r.report["pages"]), answer
+    for status in (500, 503):
+        site = Site(base(pages={"/robots.txt": (status, {}, "no")}))
+        r = check(site, "pro")
+        site.close()
+        assert {p for _m, p in site.seen} == {"/", "/robots.txt"}
+        assert r.state("6.6") == r.state("4.3") == r.state("1.5") == r.state("3.8") == "unknown" and str(status) in r.words("3.8")
+        assert r.raw["grade"] and all(p["passed"] == 0 and not p["issues"] for p in r.report["pages"])
 
 
 def test_utf8_page_without_a_charset_reads_right():

@@ -42,9 +42,11 @@ def test_blocking_resources():
 
 
 def test_boolean_checks():
-    for cid in ("2.1", "3.5-linked", "4.5", "5.2", "6.1", "6.2", "6.5"):
-        assert s(cid, True)["score"] == 1, cid
-        assert s(cid, False)["score"] == 0, cid
+    for cid in ("2.1", "3.5-linked"):
+        assert s(cid, True)["score"] == 1 and s(cid, False)["score"] == 0, cid
+    for cid in ("4.5", "5.2", "6.1", "6.2", "6.5"):                      # a list of words can say yes, never no
+        d = s(cid, False)
+        assert s(cid, True)["score"] == 1 and d["score"] is None and d["suggest"], cid
     assert s("2.4", ["tel:1"])["score"] == 1 and s("2.4", [])["score"] == 0
     assert s("6.4", {"facebook.com": "x"})["score"] == 1 and s("6.4", {})["score"] == 0
 
@@ -95,8 +97,8 @@ def test_forms():
 def test_cta_coverage():
     assert s("4.3", {"pages_checked": [], "pages_with_cta": []})["score"] is None
     assert s("4.3", {"pages_checked": list("abcde"), "pages_with_cta": list("abcd")})["score"] == 1
-    assert s("4.3", {"pages_checked": list("abcde"), "pages_with_cta": list("abc")})["score"] == 0.5
-    assert s("4.3", {"pages_checked": list("abcde"), "pages_with_cta": []})["score"] == 0
+    assert s("4.3", {"pages_checked": list("abcde"), "pages_with_cta": list("abc")})["score"] is None      # a word search: only a suggestion
+    assert s("4.3", {"pages_checked": list("abcde"), "pages_with_cta": []})["score"] is None
 
 
 def test_quote_path():
@@ -107,8 +109,9 @@ def test_quote_path():
 
 def test_hours_area():
     assert s("4.6", {"hours_stated": True, "service_area_stated": True})["score"] == 1
-    assert s("4.6", {"hours_stated": False, "service_area_stated": True})["score"] == 0.5
-    assert s("4.6", {"hours_stated": False, "service_area_stated": False})["score"] == 0
+    for hours, area in ((False, True), (True, False), (False, False)):                          # a word search: only a suggestion
+        d = s("4.6", {"hours_stated": hours, "service_area_stated": area})
+        assert d["score"] is None and d["suggest"] and "We didn't spot" in d["title"]
 
 
 def test_stock_photos_and_broken_links():
@@ -171,12 +174,12 @@ def test_perfect_site_scores_100_grade_a():
 
 def test_weighted_total_and_grade():
     e = all_pass_evidence()
-    e["checks"]["5.2"]["value"] = False          # Reviews 0  -> -10
+    e["checks"]["5.2"]["value"] = False          # only a suggestion: Reviews isn't in the grade then
     e["checks"]["2.1"]["value"] = False          # Mobile 50  -> -10
     res = ap.score(e)
-    assert res["categories"]["Reviews"]["score"] == 0
+    assert res["categories"]["Reviews"]["score"] is None
     assert res["categories"]["Mobile"]["score"] == 50
-    assert res["total"] == 80 and res["grade"] == "B"
+    assert res["total"] == 89 and res["grade"] == "B"                    # 80 of the 90 points left
 
 
 def test_report_from_fixture(fake_web, tmp_path):
