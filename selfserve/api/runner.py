@@ -9,11 +9,12 @@ Prints one JSON object on stdout and exits 0, or exits 2 on bad usage.
   that never touch the site. Returns only the grade, the score, the titles of
   the top 3 problems, and the top problem in each separate section
   (accessibility; security and email trust).
-* full: the paid report. Homepage, robots, sitemap, up to 40 same-site
-  resources (HEAD), up to 5 internal pages, the first contact page, and up to
-  25 internal links (HEAD), one HEAD each to /.env and /.git/HEAD (never
-  downloaded), with a hard cap of 90 requests and 75 seconds; plus DNS TXT
-  lookups for SPF, DMARC and common DKIM names.
+* full: the paid report. Homepage, robots, sitemap, up to 40 of its
+  files (their sizes only), up to 5 internal pages, the first contact page, up
+  to 25 links to the site's own pages and 8 to other websites (each opened with
+  one small GET), one HEAD each to /.env and /.git/HEAD (never downloaded),
+  with a hard cap of 90 requests and 75 seconds; plus DNS TXT lookups for SPF,
+  DMARC and common DKIM names. Addresses robots.txt disallows are never asked for.
   Returns the structured report and the Markdown used for the PDF.
 * pro: the Pro checkup. First exactly what `full` does for the homepage, under
   full's own caps (90 requests, 75 seconds), then up to 4 more same-site pages
@@ -29,6 +30,10 @@ from this repo unchanged in spirit: nothing is re-implemented here. This file
 only (1) installs netguard so the run cannot reach private addresses, (2) caps
 the run, and (3) turns anything a cap or the guard cut short into
 "not measured" so no failure is invented by our own limits.
+
+When a page can't be judged from its code (for example it is drawn by JavaScript),
+"grade" and "score" are null and "limited" = {"code", "reason"} says why, both at the
+top level and in report["limited"].
 """
 import json
 import os
@@ -36,9 +41,10 @@ import re
 import resource
 import signal
 import sys
+import threading
 import time
 from datetime import datetime, timezone
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -99,18 +105,24 @@ def _mark_not_measured(ev, cid, why):
 
 
 def sanitize_evidence(ev, events, mode):
-    """Turn cap/guard side effects into honest 'not measured' rows."""
+    """Turn cap/guard side effects into honest 'not measured' rows.
+
+    f1_measure accounts for its own limits: such a row says in its facts what it did not reach
+    ("accounted"), and is left alone. The rules here catch rows without that bookkeeping."""
     checks = ev.get("checks", {})
+
+    def accounted(c):
+        return bool((c.get("facts") or {}).get("accounted"))
     capped = any(e.startswith("budget") or e == "too_large" for e in events)
     blocked = "blocked" in events
     if capped:
         for cid in CAP_SENSITIVE:
-            if cid in checks and checks[cid].get("status") != "NOT_MEASURED":
+            if cid in checks and checks[cid].get("status") != "NOT_MEASURED" and not accounted(checks[cid]):
                 _mark_not_measured(ev, cid, "the run reached its time or request limit before this check finished")
     # 6.6: an internal link we refused to follow (non-public address) or could
     # not fetch because of our own limits is not a broken link.
     c66 = checks.get("6.6")
-    if c66 and isinstance(c66.get("value"), dict):
+    if c66 and isinstance(c66.get("value"), dict) and not accounted(c66):
         kept, dropped = [], 0
         for b in c66["value"].get("broken", []):
             st = str(b.get("status", ""))
@@ -133,7 +145,7 @@ def sanitize_evidence(ev, events, mode):
                    else "HTTPS loaded fine; the separate certificate inspection did not complete")
             _mark_not_measured(ev, "3.7", why)
     c38 = checks.get("3.8")
-    if c38 and isinstance(c38.get("value"), dict):
+    if c38 and isinstance(c38.get("value"), dict) and not accounted(c38):
         v = c38["value"]
         if v.get("robots") is None or v.get("sitemap_xml") is None:
             _mark_not_measured(ev, "3.8", "robots.txt or sitemap.xml could not be fetched in this run")
@@ -150,13 +162,13 @@ def structured(ev, sc, pipe):
     """The paid report as data for the report page (all text, no HTML)."""
     checks = sc["check_scores"]
     fails = [(cid, d) for cid, d in checks.items() if d["score"] is not None and d["score"] < 1]
-    fails.sort(key=lambda x: (SEV_RANK[pipe.fix_for(x[0], x[1]["score"])[0]], x[1]["score"], x[0]))
+    fails.sort(key=lambda x: (SEV_RANK[pipe.advice(x[0], x[1])[0]], x[1]["score"], x[0]))
 
     def finding(cid, d):
-        sev, title, effort, fix = pipe.fix_for(cid, d["score"])
+        sev, title, effort, fix, impact = pipe.advice(cid, d)
         return {"id": cid, "severity": sev, "title": title, "measured": d["why"],
                 "method": ev["checks"].get(cid, {}).get("method", ""),
-                "why": pipe.IMPACT.get(cid, ""), "fix": fix, "effort": effort}
+                "why": impact, "fix": fix, "effort": effort}
     # the graded checks; accessibility and security have their own sections
     findings = [finding(cid, d) for cid, d in fails if cid not in pipe.SECTION_IDS]
     sections = [{"name": name, "score": (sc.get("sections") or {}).get(name, {}).get("score"),
@@ -173,32 +185,99 @@ def structured(ev, sc, pipe):
             "not_measured": not_measured}
 
 
-class _RecordingClient(netguard.GuardedRequests):
-    """The guarded client, keeping the GET responses of the homepage phase so the
-    Pro page step reuses them (robots.txt, sitemap.xml, pages the crawl already
-    fetched) instead of asking the site twice. Same caps, same guard."""
+def _certificate_problem(s):
+    """What a failed secure connection says, no further than it goes. "unverified" (often a missing link in
+    the certificate chain) is a warning in some browsers only; "broken" is no secure connection at all."""
+    s = s.lower()
+    if "expired" in s:
+        return "expired"
+    if "hostname" in s or "doesn't match" in s or "not valid for" in s or "ip address mismatch" in s:
+        return "wrong name"
+    return "unverified" if "certificate" in s else "broken"
 
-    def __init__(self, *a, **kw):
+
+CERT_WORDS = {"expired": "its security certificate has expired, so browsers warn visitors away",
+              "wrong name": "its security certificate is for another address, so browsers warn visitors away",
+              "unverified": "its security certificate could not be verified"}
+
+
+class _Client(netguard.GuardedRequests):
+    """The guarded client, safe to use from f1_net's few threads, plus open(): a GET that is read
+    only as far as the caller needs. Same guard, same request count, same deadline.
+
+    With keep=True (Pro) it also keeps the pages of the homepage phase, so the Pro page step reuses
+    them (robots.txt, sitemap.xml, pages the crawl already read) instead of asking the site twice."""
+
+    cache_max = CACHE_MAX
+
+    def __init__(self, *a, keep=False, **kw):
+        self._local, self._lock = threading.local(), threading.Lock()
         super().__init__(*a, **kw)
-        self.cache = {}
+        self.cache = {} if keep else None
+        self.silent = {}                            # address -> why, for pages that did not answer
+
+    @property
+    def session(self):
+        """One session per thread: requests' sessions are not made to be shared."""
+        s = getattr(self._local, "session", None)
+        if s is None:
+            s = self._local.session = netguard.requests.Session()
+            s.trust_env = False                     # never use proxy env vars
+            s.max_redirects = netguard.MAX_REDIRECTS
+        return s
+
+    @session.setter
+    def session(self, _value):
+        pass                                        # the base class sets one; ours is made per thread
+
+    https_failed = None                              # why the https:// homepage could not be opened at all
+
+    def _admit(self, timeout):
+        with self._lock:
+            return super()._admit(timeout)
 
     def get(self, url, **kw):
-        r = super().get(url, **kw)
-        if len(self.cache) < CACHE_MAX:
+        try:
+            r = super().get(url, **kw)
+        except netguard.requests.exceptions.SSLError as e:
+            self.https_failed = self.https_failed or _certificate_problem(str(e))
+            raise
+        except netguard.requests.exceptions.ConnectionError as e:
+            if self.count == 1 and "refused" in str(e).lower():
+                self.https_failed = "refused"
+            raise
+        if self.cache is not None and kw.get("allow_redirects", True) and len(self.cache) < self.cache_max:
             self.cache.setdefault(url, r)
         return r
 
+    def open(self, url, headers=None, timeout=15, allow_redirects=False, **_kw):
+        """A streamed GET, one hop, nothing of the body read yet. The caller reads a capped part and closes it."""
+        t = self._admit(timeout)
+        try:
+            return self.session.request("GET", url, headers=headers, timeout=t, allow_redirects=allow_redirects, stream=True)
+        except netguard.requests.exceptions.ConnectionError as e:
+            if "BLOCKED" in str(e):
+                raise netguard.Blocked(str(e)) from None
+            raise
 
-def _safe_urljoin(base, url, *a, **kw):
-    """urljoin that answers "" for a malformed address instead of raising ValueError.
+    @staticmethod
+    def calm():
+        """Time is up and f1_measure is writing down what it has: no more alarms."""
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
-    f1_measure joins every homepage href (img/script/link at its resource loop, <a> at its
-    internal-link loop, contact links for 4.4); one link like "http://[x/" made urljoin raise
-    and failed the whole run. "" has no host, so f1_measure skips it as not same-site."""
+
+def _small_threads():
+    """f1_net uses a few threads. By default each may reserve 8 MB of stack and a 64 MB memory pool of
+    its own, which would eat the run's memory ceiling without being used."""
     try:
-        return urljoin(base, url, *a, **kw)
-    except ValueError:
-        return ""
+        threading.stack_size(512 * 1024)
+    except (ValueError, RuntimeError):
+        pass
+    try:
+        import ctypes
+        ctypes.CDLL(None).mallopt(-8, 1)            # M_ARENA_MAX: one shared pool
+    except Exception:                               # noqa: BLE001 - not glibc: nothing to tune
+        pass
 
 
 R_PAGES_FAILED = "the other pages could not be checked in this run"
@@ -254,10 +333,9 @@ def run(mode, raw_url):
     import f1_measure
     import audit_pipeline as pipe
     t0 = time.monotonic()
-    Client = _RecordingClient if mode == "pro" else netguard.GuardedRequests
-    client = Client(home_lim["max_requests"], home_lim["deadline_s"])
+    _small_threads()
+    client = _Client(home_lim["max_requests"], home_lim["deadline_s"], keep=(mode == "pro"))
     f1_measure.requests = client            # every get/head goes through the guard
-    f1_measure.urljoin = _safe_urljoin      # a malformed homepage link never fails the run
     f1_measure.MAX_RESOURCES = lim["max_resources"] or f1_measure.MAX_RESOURCES
     host = urlparse(url).hostname
 
@@ -278,6 +356,15 @@ def run(mode, raw_url):
             with contextlib.redirect_stdout(io.StringIO()):
                 try:
                     ev = f1_measure.measure(host, url, tmp, light=(mode == "light"))
+                    if ev.get("fatal") == "homepage unreachable" and url.startswith("https://") and client.https_failed:
+                        # the secure address does not work at all; plenty of small sites still open over http://
+                        plain = "http://" + url[len("https://"):]
+                        again = f1_measure.measure(host, plain, tmp, light=(mode == "light"))
+                        if not again.get("fatal"):
+                            ev, url = again, plain
+                            ev["https_error"] = client.https_failed
+                        elif client.https_failed in CERT_WORDS:
+                            ev["fatal"] = CERT_WORDS[client.https_failed]
                 except MemoryError:
                     ev = {"fatal": "the homepage is too large to check", "checks": {}}
                 except netguard.BudgetExceeded:
@@ -315,7 +402,10 @@ def run(mode, raw_url):
     base["redirects"] = ev.get("redirects", 0)
     sc = pipe.score(ev)
     rep = structured(ev, sc, pipe)
+    # grade and score are null when too little could be checked for an honest one; "limited" says why
     out = dict(base, ok=True, score=sc["total"], grade=sc["grade"])
+    if sc.get("limited"):
+        out["limited"] = rep["limited"] = dict(sc["limited"])
     if mode == "light":
         out["top"] = [{"severity": f["severity"], "title": f["title"]} for f in rep["findings"][:3]]
         out["failing"] = len(rep["findings"])
@@ -344,9 +434,13 @@ def main(argv):
         print(__doc__.splitlines()[2], file=sys.stderr)
         return 2
     try:
-        res = run(argv[1], argv[2])
+        normalize_url(argv[2])                       # only a bad address is the visitor's mistake
+        if argv[1] not in LIMITS:
+            raise ValueError("mode must be light, full or pro")
     except ValueError as e:
         res = {"ok": False, "fatal": False, "error": str(e), "input_error": True}
+    else:
+        res = run(argv[1], argv[2])
     print(json.dumps(res))
     return 0
 
