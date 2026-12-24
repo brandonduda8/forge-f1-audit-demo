@@ -66,13 +66,14 @@ import threading
 import time
 from collections import OrderedDict, defaultdict, deque
 from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, HERE)
 import square_api as pay  # noqa: E402
+import gate  # noqa: E402
 import jobs  # noqa: E402
 import mailer  # noqa: E402
 import monitor  # noqa: E402
@@ -105,6 +106,7 @@ _misses = OrderedDict()         # order_id -> how often the check itself failed 
 _counters = {"free_checks": 0, "checkouts_started": 0, "reports_delivered": 0}   # since this process started
 _refunded = OrderedDict()       # order_id -> time: refunded here, never cache a report for it again
 _not_ours = OrderedDict()       # order_id -> time: a webhook for a payment that isn't an Apex order
+_orders_met = OrderedDict()     # order_id -> time: a real order of ours (its checkout was made here, or it was paid)
 _ready_sent = OrderedDict()     # order_id -> time: report-ready email went out (this process)
 _prewarming = set()             # order ids whose report is being built (or waits for a new try) in the background
 _paid_waiting = 0               # buyers waiting for a paid worker (monitoring waits while > 0)
@@ -140,6 +142,7 @@ LIMITS = {                      # key prefix -> (max events, window seconds)
     "prewarm": (3, 3600),       # reports started by Square's payment notice, per order
     "paid-ip": (30, 3600),      # report lookups that miss the cache (each asks Square)
     "refund-session": (3, 3600),
+    "guess-all": (_env_int("LIMIT_GUESSES_TOTAL", 60), 60),     # order ids that turned out not to exist, a minute
     "find-ip": (10, 3600),
     "find-pair": (5, 3600),     # lookups for one address and website: nobody can use up another site's
     "find-mail": (2, 3600),     # "find my report" emails that went out for one address and website
@@ -154,10 +157,29 @@ LIMITS = {                      # key prefix -> (max events, window seconds)
 }
 
 
+_guess_slots = threading.BoundedSemaphore(20)     # orders we haven't met, looked up at the same time
+MAX_WAITING = {"free": 8, "paid": 20}             # checks that may wait for a worker; the rest hear "busy" at once
+_waiting_for = {"free": 0, "paid": 0}
+MAX_TABS = 4                    # requests for one order's report at the same time
+MAX_KEYS = 20000                # rate-limit keys remembered at once (a flood brings a new one per request)
+
+
+def _tidy_hits(now):
+    """The caller holds _lock. Forget keys whose time is up; when that isn't enough, visitor
+    addresses first (those are what a flood makes up), the ones used longest ago. Without this a flood of made-up addresses fills the memory for good."""
+    for k in [k for k, q in _hits.items() if not q or now - q[-1] > LIMITS[k[0]][1]]:
+        del _hits[k]
+    if len(_hits) >= MAX_KEYS:
+        for k in sorted(_hits, key=lambda k: (not k[0].endswith("-ip"), _hits[k][-1]))[:MAX_KEYS // 4]:
+            del _hits[k]
+
+
 def allow(kind, key, now=None):
     now = now or time.time()
     n, win = LIMITS[kind]
     with _lock:
+        if len(_hits) >= MAX_KEYS:
+            _tidy_hits(now)
         q = _hits[(kind, key)]
         while q and now - q[0] > win:
             q.popleft()
@@ -165,6 +187,44 @@ def allow(kind, key, now=None):
             return False
         q.append(now)
         return True
+
+
+def _known(sid):
+    """We have met this order: we made its checkout, or a payment notice or a visit was good."""
+    with _lock:
+        return sid in _orders_met
+
+
+def order_gate(sid):
+    """None, or the answer for an order id that isn't worth asking Square about right now.
+    Guessing ids costs a request to Square each. When someone floods us with made-up ones, only
+    orders we haven't met wait; a buyer coming back from the checkout never does."""
+    if _known(sid):
+        return None
+    if _recently_not_ours(sid):
+        return 402, {"ok": False, "error": "We couldn't find a payment for this link."}
+    if blocked("guess-all", "*"):
+        return 503, {"ok": False, "error": "We are very busy just now. Try again in a minute."}
+    return None
+
+
+def get_order(sid):
+    """pay.get_paid_order for a visitor, keeping count of made-up ids and of how many we are
+    looking up at once."""
+    met = _known(sid)
+    if not met and not _guess_slots.acquire(blocking=False):
+        raise pay.SquareUnavailable("too many unknown orders at once")
+    try:
+        sess = pay.get_paid_order(sid)
+    except pay.NotOurs:
+        allow("guess-all", "*")
+        _remember(_not_ours, sid)            # e.g. a shop sale: don't ask Square about it for a while
+        raise
+    finally:
+        if not met:
+            _guess_slots.release()
+    _remember(_orders_met, sid)
+    return sess
 
 
 def give_back(kind, key):
@@ -252,11 +312,17 @@ def run_checkup(mode, url, pool=None):
     paid worker is counted, so the monthly monitoring run steps aside."""
     name = pool or ("free" if mode == "light" else "paid")
     sem = POOLS[name]
+    with _lock:
+        if _waiting_for[name] >= MAX_WAITING[name]:
+            return dict(BUSY)
+        _waiting_for[name] += 1
     if name == "paid":
         _waiting(+1)
     try:
         got = sem.acquire(timeout=30 if mode == "light" else 90)
     finally:
+        with _lock:
+            _waiting_for[name] -= 1
         if name == "paid":
             _waiting(-1)
     if not got:
@@ -362,6 +428,10 @@ def paid_result(sid, ip="-"):
     ans = _open_report(sid)
     if ans:
         return ans
+    with _lock:
+        tabs = (_inflight.get(sid) or (None, 0))[1]
+    if tabs >= MAX_TABS:
+        return 503, {"ok": False, "error": "Your report is still being built. Try again in a minute."}
     with order_lock(sid, timeout=REPORT_WAIT_S) as mine:   # a second tab waits instead of starting another
         if not mine:
             return 503, {"ok": False, "error": "Your report is still being built. Try again in a minute."}
@@ -423,10 +493,7 @@ def _paid_run(sid, ip):
 def _payment(sid):
     """(paid order, None), or (None, answer) when this order can't have a report."""
     try:
-        sess = pay.get_paid_order(sid)
-    except pay.NotOurs as e:
-        _remember(_not_ours, sid)            # e.g. a shop sale: don't ask Square about it for a while
-        return None, (402, {"ok": False, "error": str(e)})
+        sess = get_order(sid)
     except pay.NotPaidYet as e:              # ours; the payment may show up on the order a moment later
         return None, (402, {"ok": False, "error": str(e), "unpaid": True})
     except pay.PaymentError as e:
@@ -617,7 +684,7 @@ def do_refund(sid):
 def _refund(sid):
     """The caller holds the order's lock, so no report is being built here meanwhile."""
     try:
-        sess = pay.get_paid_order(sid)
+        sess = get_order(sid)
     except pay.PaymentError as e:
         return 402, {"ok": False, "error": str(e)}
     except pay.SquareUnavailable:
@@ -908,6 +975,7 @@ def start_checkout(raw_url, plan="checkup"):
     except pay.SquareUnavailable:
         return 503, {"ok": False, "error": "We couldn't open the checkout just now. Try again in a minute."}
     bump("checkouts_started")
+    _remember(_orders_met, order_id)
     return 200, {"ok": True, "checkout_url": link, "order_id": order_id}
 
 
@@ -929,7 +997,7 @@ def dashboard(sid):
     if not pay.ORDER_RE.match(sid or ""):
         return 400, {"ok": False, "error": "missing payment reference"}
     try:
-        sess = pay.get_paid_order(sid)
+        sess = get_order(sid)
         plan = plan_of(sess)
         refunded = bool(sess.get("refunded"))
         # a refunded monitoring order still shows its subscription and can be cancelled: never a dead end
@@ -956,7 +1024,7 @@ def cancel(sid):
     if not allow("cancel-session", sid):
         return 429, {"ok": False, "error": "Too many attempts. Try again in an hour."}
     try:
-        sess = pay.get_paid_order(sid)
+        sess = get_order(sid)
         if plan_of(sess) != "monitor":
             return 409, {"ok": False, "error": "This purchase isn't a monitoring plan, so there is nothing to cancel."}
         sub = pay.subscription_for_order(sess)
@@ -1347,6 +1415,7 @@ CHECK_KEEP_S = {"payments": 120, "emails": 60, "storage": 60, "checker": 1500, "
 OWED_TOO_LONG_S = 2 * 3600      # someone paid this long ago and still has nothing
 _status = {}                    # part -> {"ok", "at"}
 _status_lock = threading.Lock()
+_last_status = None
 
 
 def _checker_works():
@@ -1375,9 +1444,13 @@ def status():
     """{"ok", "parts": {name: True/False}}: whether someone who pays now gets what they pay for.
     Each part's answer is kept for a while, so asking often costs nothing. When a part goes from
     good to bad the owner gets one email (when mail is the broken part, the watching workflow in
-    GitHub is what tells him)."""
+    GitHub is what tells them)."""
+    global _last_status
     out = {}
-    with _status_lock:                       # one check at a time, everyone gets the same answer
+    if not _status_lock.acquire(timeout=0 if len(_status) >= len(PARTS) else 100):
+        with _lock:                          # being checked right now: the last answer will do
+            return dict(_last_status or {"ok": False, "parts": {}})
+    try:                                     # one check at a time, everyone gets the same answer
         for name, works in PARTS.items():
             had = _status.get(name) or {"ok": None, "at": 0.0}
             if time.time() - had["at"] >= (CHECK_KEEP_S[name] if had["ok"] else min(60, CHECK_KEEP_S[name])):
@@ -1393,6 +1466,8 @@ def status():
                     sys.stderr.write(f"{name} works again\n")
                 _status[name] = had = {"ok": bool(ok), "at": time.time()}
             out[name] = had["ok"]
+    finally:
+        _status_lock.release()
     real = pay.env_name() == "production"
     if not mailer.enabled() and not real:
         out["emails"] = True                 # practice mode sells without emails
@@ -1400,7 +1475,8 @@ def status():
     out["owed"] = not (oldest and time.time() - oldest > OWED_TOO_LONG_S)
     if real:
         out["settings"] = pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None and vault.chosen()
-    return {"ok": all(out.values()), "parts": out}
+    _last_status = {"ok": all(out.values()), "parts": out}
+    return dict(_last_status)
 
 
 PART_HELP = {
@@ -1468,7 +1544,7 @@ def client_ip(handler):
     return handler.client_address[0]
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(gate.Guarded, BaseHTTPRequestHandler):
     server_version = "ApexCheckup/1"
     sys_version = ""
 
@@ -1490,6 +1566,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, payload, ctype="application/json", extra=None):
         body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        self._phase("write")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
@@ -1504,12 +1581,11 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json_body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > MAX_BODY:
-            return None
+        raw = self.read_body(MAX_BODY)
+        self._phase("work")
         try:
-            d = json.loads(self.rfile.read(n).decode())
-        except Exception:
+            d = json.loads((raw or b"").decode())
+        except (ValueError, RecursionError):
             return None
         return d if isinstance(d, dict) else None
 
@@ -1527,7 +1603,11 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        p = urlparse(self.path)
+        self._phase("work")
+        try:
+            p = urlparse(self.path)
+        except ValueError:                       # e.g. "//[" is no address at all
+            return self._send(400, {"ok": False, "error": "bad request"})
         q = parse_qs(p.query)
         sid = (q.get("order_id") or q.get("orderId") or [""])[0]
         if p.path in ("/", "/health"):
@@ -1542,6 +1622,10 @@ class Handler(BaseHTTPRequestHandler):
             except (pay.SquareUnavailable, pay.PaymentError):
                 return self._send(503, {"ok": False, "error": "Plans are not available just now."})
             return self._send(200, {"ok": True, "plans": plans})
+        if p.path in ("/api/dashboard", "/api/report", "/api/report.pdf") and pay.ORDER_RE.match(sid):
+            no = order_gate(sid)
+            if no:
+                return self._send(*no)
         if p.path == "/api/dashboard":
             if not pay.ORDER_RE.match(sid):
                 return self._send(400, {"ok": False, "error": "missing payment reference"})
@@ -1579,15 +1663,16 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
-        p = urlparse(self.path)
+        try:
+            p = urlparse(self.path)
+        except ValueError:
+            return self._send(400, {"ok": False, "error": "bad request"})
         if p.path == "/api/square/webhook":
-            try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
-                n = 0
-            if n <= 0 or n > 65536:
+            raw = self.read_body(65536)
+            self._phase("work")
+            if not raw:
                 return self._send(400, {"ok": False})
-            code, payload = handle_webhook(self.rfile.read(n),
+            code, payload = handle_webhook(raw,
                                            self.headers.get("x-square-hmacsha256-signature", ""))
             return self._send(code, payload)
         if p.path == "/api/admin/run-monitoring":          # no body needed
@@ -1631,6 +1716,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(429, {"ok": False, "error": "Too many checkouts started. Try again later."})
             code, payload = start_checkout(str(body.get("url") or "")[:300], str(body.get("plan") or "checkup")[:20])
             return self._send(code, payload)
+        if p.path in ("/api/cancel", "/api/refund") and pay.ORDER_RE.match(str(body.get("order_id") or "")):
+            no = order_gate(str(body["order_id"]))
+            if no:
+                return self._send(*no)
         if p.path == "/api/cancel":
             sid = str(body.get("order_id") or "")
             if not pay.ORDER_RE.match(sid):
@@ -1679,8 +1768,7 @@ def check_startup():
 def main():
     check_startup()
     port = int(os.environ.get("PORT", "10000"))
-    srv = ThreadingHTTPServer((os.environ.get("BIND", "0.0.0.0"), port), Handler)
-    srv.daemon_threads = True
+    srv = gate.Gate((os.environ.get("BIND", "0.0.0.0"), port), Handler)
     sys.stderr.write(f"apex checkup api on :{port}\n")
     srv.serve_forever()
 

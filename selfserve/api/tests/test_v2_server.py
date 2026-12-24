@@ -207,7 +207,7 @@ def _quick(monkeypatch, tmp_path):
     mailer._alerted.clear()
     with server._lock:
         for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
-                  server._sending, server._unsure):
+                  server._sending, server._unsure, server._orders_met):
             d.clear()
         server._paid_waiting = 0
         server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks

@@ -55,7 +55,7 @@ def fresh_server():
     with server._lock:
         for d in (server._reports, server._pdfs, server._fatal, server._refunded, server._not_ours,
                   server._ready_sent, server._hits, server._inflight, server._finished, server._misses,
-                  server._prewarming, server._sending, server._unsure):
+                  server._prewarming, server._sending, server._unsure, server._orders_met):
             d.clear()
         server._paid_waiting = 0
         server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
@@ -918,6 +918,7 @@ def test_waiting_for_one_report_has_an_end(sq, site, monkeypatch):
     ("/api/checkout", {"url": "bobs-roofing.example"}, "checkout-ip")])
 def test_every_visitor_limit_is_per_visitor(sq, site, api, monkeypatch, path, body, bucket):
     monkeypatch.setitem(server.LIMITS, bucket, (1, 3600))
+    sq.add(oid("NOBODY"), SITE, paid=None)                 # a checkout nobody finished
     monkeypatch.setenv("CLIENT_IP_HEADER", "X-Real-Client")
 
     def go(ip):
