@@ -1,9 +1,12 @@
-"""jobs.py - small things to try again later, in one background thread (stdlib only).
+"""jobs.py - small things to try again later, in background threads (stdlib only).
 
 later(key, fn, delays) runs fn() after the first delay; while it answers False (or raises)
 it is tried again after each following delay, then dropped. A key that is already waiting
 is not added twice. Everything here is lost on a restart, so it is only for work that has a
-second way to happen (the buyer's own visit, Square's repeated webhooks, the daily sweep).
+second way to happen (the buyer's own visit, Square's repeated webhooks, the sweep).
+
+Jobs run in lanes, one thread each, so a mail server that hangs can't hold up money: use
+lane="mail" for anything that talks to the mail server.
 """
 import heapq
 import itertools
@@ -11,68 +14,75 @@ import sys
 import threading
 import time
 
-MAX_JOBS = 500
-_cv = threading.Condition()
-_heap = []                     # (due, n, key, fn, delays left)
-_keys = set()
+MAX_JOBS = 500                 # per lane
 _n = itertools.count()
-_thread = None
 
 
-def later(key, fn, delays):
-    """True when the job is waiting (now or already), False when the list is full."""
-    delays = list(delays)
-    if not delays:
-        return False
-    with _cv:
-        if key in _keys:
-            return True
-        if len(_keys) >= MAX_JOBS:
-            sys.stderr.write("jobs: list full, one dropped\n")
+class _Lane:
+    def __init__(self, name):
+        self.name = name
+        self.cv = threading.Condition()
+        self.heap = []                     # (due, n, key, fn, delays left)
+        self.keys = set()
+        self.thread = None
+
+    def later(self, key, fn, delays):
+        delays = list(delays)
+        if not delays:
             return False
-        _push(key, fn, delays)
-        _start()
-        _cv.notify()
-    return True
+        with self.cv:
+            if key in self.keys:
+                return True
+            if len(self.keys) >= MAX_JOBS:
+                sys.stderr.write("jobs: list full, one dropped\n")
+                return False
+            self._push(key, fn, delays)
+            if self.thread is None or not self.thread.is_alive():
+                self.thread = threading.Thread(target=self._work, daemon=True, name="apex-jobs-" + self.name)
+                try:
+                    self.thread.start()
+                except RuntimeError:       # no more threads just now: the next job tries again
+                    self.thread = None
+            self.cv.notify()
+        return True
+
+    def _push(self, key, fn, delays):
+        self.keys.add(key)
+        heapq.heappush(self.heap, (time.monotonic() + delays[0], next(_n), key, fn, delays[1:]))
+
+    def _work(self):
+        while True:
+            with self.cv:
+                while not self.heap or self.heap[0][0] > time.monotonic():
+                    self.cv.wait(None if not self.heap else max(0.01, self.heap[0][0] - time.monotonic()))
+                _, _, key, fn, left = heapq.heappop(self.heap)
+            try:
+                done = fn() is not False
+            except Exception as e:
+                sys.stderr.write(f"jobs: {type(e).__name__}\n")
+                done = False
+            with self.cv:
+                if key in self.keys:       # not cleared meanwhile
+                    self.keys.discard(key)
+                    if not done and left:
+                        self._push(key, fn, left)
+
+
+_lanes = {"money": _Lane("money"), "mail": _Lane("mail")}
+
+
+def later(key, fn, delays, lane="money"):
+    """True when the job is waiting (now or already), False when the list is full."""
+    return _lanes[lane].later(key, fn, delays)
 
 
 def waiting(key):
-    with _cv:
-        return key in _keys
+    return any(key in x.keys for x in _lanes.values())
 
 
 def clear():
     """Tests only."""
-    with _cv:
-        _heap.clear()
-        _keys.clear()
-
-
-def _push(key, fn, delays):
-    _keys.add(key)
-    heapq.heappush(_heap, (time.monotonic() + delays[0], next(_n), key, fn, delays[1:]))
-
-
-def _start():
-    global _thread
-    if _thread is None or not _thread.is_alive():
-        _thread = threading.Thread(target=_work, daemon=True, name="apex-jobs")
-        _thread.start()
-
-
-def _work():
-    while True:
-        with _cv:
-            while not _heap or _heap[0][0] > time.monotonic():
-                _cv.wait(None if not _heap else max(0.01, _heap[0][0] - time.monotonic()))
-            _, _, key, fn, left = heapq.heappop(_heap)
-        try:
-            done = fn() is not False
-        except Exception as e:
-            sys.stderr.write(f"jobs: {type(e).__name__}\n")
-            done = False
-        with _cv:
-            if key in _keys:           # not cleared meanwhile
-                _keys.discard(key)
-                if not done and left:
-                    _push(key, fn, left)
+    for x in _lanes.values():
+        with x.cv:
+            x.heap.clear()
+            x.keys.clear()

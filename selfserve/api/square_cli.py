@@ -43,6 +43,8 @@ def _mail_rows():
                  "Monthly Monitoring is hidden, and with production Square nothing would be on sale"))]
     if not mailer.enabled():
         return [("FAIL", "buyer emails need SMTP_HOST, MAIL_FROM and SITE_ORIGIN")]
+    if not mailer.owner():
+        return [(level, "ALERT_EMAIL (your own inbox) is not set" + (", so nothing is on sale" if level == "FAIL" else ""))]
     if mailer.works():
         return [("OK", "the mail server lets us in (from this computer; Render's free servers can only use port "
                        "2525, so set SMTP_PORT=2525 there)")]
@@ -69,7 +71,7 @@ def cmd_plans(_args, out):
         state = ("   (hidden: SQUARE_MONITOR_PLAN_VARIATION_ID is not set)" if not p["available"] else
                  "   (hidden until buyer emails work)" if p["id"] == "monitor" and not mailer.works() else "")
         print(f"{p['id']:<8} {price:<16} {p['label']}{state}", file=out)
-    if pay.env_name() == "production" and not (pay.webhook_ready() and mailer.works()):
+    if pay.env_name() == "production" and not (pay.webhook_ready() and mailer.owner() and mailer.works()):
         print("NOTE nothing is on sale yet: buyer emails and the webhook must both work first "
               "(as seen from this terminal's settings)", file=out)
     return 0

@@ -55,7 +55,7 @@ def fresh_server():
     with server._lock:
         for d in (server._reports, server._pdfs, server._fatal, server._refunded, server._not_ours,
                   server._ready_sent, server._hits, server._inflight, server._finished, server._misses,
-                  server._prewarming):
+                  server._prewarming, server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
     server.jobs.clear()

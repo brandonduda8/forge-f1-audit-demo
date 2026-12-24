@@ -1,6 +1,7 @@
-"""mailer.py - the four transactional emails a buyer can get, as plain text (stdlib only).
+"""mailer.py - the four transactional emails a buyer can get, and notes to the owner, as
+plain text (stdlib only).
 
-Only these exist, and each goes only to the buyer's own email address as Square
+Buyers get only these, and each goes only to the buyer's own email address as Square
 recorded it at checkout:
   * report_ready    after a payment: your report is ready (report link + dashboard link;
                     for Monthly Monitoring also the renewal terms, so the buyer keeps a copy)
@@ -9,7 +10,8 @@ recorded it at checkout:
                     dashboard link, where monitoring can be cancelled)
   * find_links      the buyer asked "find my report": the links for their purchases
                     (sent to the address that paid, never shown on the page)
-No marketing, no lists, no other recipients.
+The owner (ALERT_EMAIL) gets: a short alert when something needs a person, and a test email
+when the mail server refused something. No marketing, no lists, no other recipients.
 
 Environment:
   MAIL_BACKEND   "off" (default: nothing is sent and nothing is logged) or "smtp"
@@ -20,20 +22,24 @@ Environment:
   SMTP_USER, SMTP_PASSWORD   login (optional if the server needs none)
   MAIL_FROM      the sender address, e.g. checkup@yourdomain.example
   MAIL_REPLY_TO  optional reply-to address
+  ALERT_EMAIL    the owner's own inbox, for alerts and test emails
   SITE_ORIGIN    the static site, used for the links in the email (required to send)
 
-enabled() says the settings are filled in. works() says the mail server really lets us in: it
-connects, starts TLS, logs in and names our sender address, without sending anything. The answer is
-kept for WORKS_S (or BROKEN_S after a failure) and a send that fails at the server counts as a
-failure at once. Nothing is sold while works() is False.
+enabled() says the settings are filled in. works() says emails really go out, as far as we can
+know. Without sending anything we can only sign in: connect, start TLS, log in, name our sender
+address. That answer is kept for WORKS_S (or BROKEN_S after a failure). When the server lets us in
+but refuses an email, signing in proves nothing, so a test email to ALERT_EMAIL decides whether it
+was that one email or all of them. Nothing is sold while works() is False. Every conversation with
+the mail server has one hard time limit, however slowly it answers.
 
 send(kind, to, **ctx) never raises: it returns True when the server accepted the
-email and False otherwise. Failures are logged by error type only, never with
+email, None when we sent it but never heard whether it was accepted, and False otherwise. Failures are logged by error type only, never with
 an address, an order id or a password.
 """
 import os
 import re
 import smtplib
+import socket
 import ssl
 import sys
 import threading
@@ -46,13 +52,16 @@ from urllib.parse import quote
 ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
-KINDS = ("report_ready", "check_trouble", "monitor_report", "find_links")
+KINDS = ("report_ready", "check_trouble", "monitor_report", "find_links", "owner_test", "owner_alert")
 FIND_MAX = 5
-SEND_TIMEOUT_S = 20
-CHECK_TIMEOUT_S = 8
+STEP_S = 20            # one answer from the mail server
+ACCEPT_S = 60          # its answer to the email itself, which may take longer (it is being filtered)
+SEND_LIMIT_S = 90      # a whole conversation that sends an email
+CHECK_LIMIT_S = 8      # a whole conversation that only signs in
 WORKS_S = 900          # a good answer from the mail server is trusted this long
 BROKEN_S = 60          # after a failure we ask again this soon
-REFUSED_S = 900        # it let us in but refused our email: signing in again proves nothing
+REFUSED_S = 900        # while the server refuses our emails, a new test email this often
+DOUBT_S = 3600         # after a test email that went out, other refused emails cause no new one for this long
 
 CAPTURED = []          # MAIL_BACKEND=capture (tests only, needs SELFSERVE_TEST_ALLOW_LOOPBACK=1)
 
@@ -131,21 +140,28 @@ def compose(kind, to, *, order_id=None, site=None, plan="checkup", grade=None, s
         raise MailError("unknown email kind")
     if kind == "find_links":
         return _compose_find(items)
+    if kind == "owner_test":
+        return "Test: your checkup emails work", (
+            "Hello,\n\nThe mail server refused an email from your website checkup a moment ago. We sent this one to see\n"
+            "whether emails still go out. You're reading it, so they do: nothing for you to do, unless this keeps coming.\n")
+    if kind == "owner_alert":
+        lines = [_safe_line(x, 400) for x in (items or [])] or ["(no details)"]
+        return _safe_line("Checkup alert: " + lines[0], 150), "\n".join(["Hello,", ""] + lines) + "\n"
     site = _site(site)
     report, dash = links(order_id or "")
     if kind == "check_trouble":
-        subject = f"We couldn't check {site} yet"
+        subject = f"We couldn't finish the check of {site} yet"
         lines = [
             "Hello,",
             "",
-            f"Thank you for your purchase. We tried to check {site} several times, but it didn't work.",
+            f"Thank you for your purchase. We tried to check {site}, but couldn't finish.",
             "",
-            "Open this link to try again. If it still can't be checked, the same page gives you a",
-            "button that refunds you in full, right away:",
+            "Open this link to try again. If it still can't be checked, that page offers you a full",
+            "refund:",
             report,
             "",
-            "The link works only for this purchase, so keep this email. You can also just reply",
-            "to this email.",
+            "If anything gets in the way, reply to this email and a person will sort it out. The link",
+            "works only for this purchase, so keep this email.",
         ]
     elif kind == "report_ready":
         subject = f"Your website checkup for {site} is ready"
@@ -265,70 +281,129 @@ def _tls_context():
     return ssl.create_default_context()
 
 
-def _smtp_open(timeout):
-    """A signed-in connection with TLS on, or an exception."""
-    host = os.environ.get("SMTP_HOST", "").strip()
-    try:
-        port = int(os.environ.get("SMTP_PORT", "587"))
-    except ValueError:
-        port = 587
-    user, password = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
-    s = smtplib.SMTP(host, port, timeout=timeout)
-    try:
-        s.ehlo()
-        if not s.has_extn("starttls"):
+class _Session(smtplib.SMTP):
+    """One conversation with the mail server, over TLS and signed in, with a hard end: `limit`
+    seconds after it began the connection is cut, whatever the server is doing."""
+
+    def __init__(self, limit):
+        self.handed_over = False           # the email's text went out: from here on it may have been accepted
+        super().__init__(timeout=min(STEP_S, limit))
+        self._cut = threading.Timer(limit, self._hang_up)
+        self._cut.daemon = True
+        self._cut.start()
+        try:
+            self._sign_in()
+        except BaseException:
+            self.end()
+            raise
+
+    def _sign_in(self):
+        try:
+            port = int(os.environ.get("SMTP_PORT", "587"))
+        except ValueError:
+            port = 587
+        code, _ = self.connect(os.environ.get("SMTP_HOST", "").strip(), port)
+        if code != 220:
+            raise MailError("the mail server turned us away")
+        self.ehlo()
+        if not self.has_extn("starttls"):
             raise MailError("the mail server did not offer STARTTLS")
-        s.starttls(context=_tls_context())
-        s.ehlo()
+        self.starttls(context=_tls_context())
+        self.ehlo()
+        user, password = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
         if user:
-            s.login(user, password)
-        return s
-    except Exception:
-        s.close()
-        raise
+            self.login(user, password)
+
+    def _hang_up(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except (AttributeError, OSError, ValueError):
+            pass
+
+    def data(self, msg):
+        self.handed_over = True
+        if self.sock is not None:
+            self.sock.settimeout(ACCEPT_S)
+        return super().data(msg)
+
+    def end(self):
+        """Say goodbye. Whatever comes back, or doesn't, changes nothing about the email."""
+        try:
+            if self.sock is not None:
+                self.sock.settimeout(2)
+            self.quit()
+        except (smtplib.SMTPException, OSError, ValueError):
+            pass
+        self._cut.cancel()
+        self.close()
 
 
 def _smtp_send(msg):
-    with _smtp_open(SEND_TIMEOUT_S) as s:
+    """True when accepted, None when the server had the whole email but never answered."""
+    s = _Session(SEND_LIMIT_S)
+    try:
         s.send_message(msg)
+        return True
+    except (smtplib.SMTPResponseException, smtplib.SMTPRecipientsRefused):
+        raise                              # a clear no
+    except OSError:                        # cut off or too slow (smtplib's own errors are OSErrors too)
+        if s.handed_over:
+            return None
+        raise
+    finally:
+        s.end()
 
 
-# ------------------------------------------------- does the mail server let us in?
+# ------------------------------------------------- do emails really go out?
 
-_health = {"for": None, "ok": None, "until": 0.0, "why": ""}
+_health = {"for": None, "ok": None, "until": 0.0, "why": "", "tested": float("-inf"), "testing": False}
 _health_lock = threading.Lock()
 _check_lock = threading.Lock()
 
 
 def _settings():
     return tuple(os.environ.get(k, "") for k in ("MAIL_BACKEND", "SMTP_HOST", "SMTP_PORT", "SMTP_USER",
-                                                 "SMTP_PASSWORD", "MAIL_FROM", "SITE_ORIGIN"))
+                                                 "SMTP_PASSWORD", "MAIL_FROM", "ALERT_EMAIL", "SITE_ORIGIN"))
+
+
+def owner():
+    a = os.environ.get("ALERT_EMAIL", "").strip()
+    return a if valid_address(a) else ""
 
 
 def _note(ok, why="", keep=None):
     with _health_lock:
-        was = _health["ok"] if _health["for"] == _settings() else None
+        same = _health["for"] == _settings()
+        was = _health["ok"] if same else None
         _health.update({"for": _settings(), "ok": ok, "why": why,
                         "until": time.monotonic() + (keep or (WORKS_S if ok else BROKEN_S))})
+        if not same:
+            _health.update(tested=float("-inf"))
     if ok is False and was is not False:
-        sys.stderr.write(f"mail is not working ({why}): nothing is sold until it is\n")
+        sys.stderr.write(f"mail is not working ({why})\n")
     elif ok and was is False:
         sys.stderr.write("mail works again\n")
 
 
 def _known():
+    """(answer or None, still fresh, the server refused an email so only a test email counts)"""
     with _health_lock:
         if _health["for"] != _settings():
-            return None, False
-        return _health["ok"], time.monotonic() < _health["until"]
+            return None, False, False
+        return _health["ok"], time.monotonic() < _health["until"], _health["why"] in REFUSALS
+
+
+REFUSALS = ("SMTPSenderRefused", "SMTPDataError", "SMTPRecipientsRefused")
 
 
 def _check():
     """Sign in and name our sender, send nothing, remember the answer."""
     try:
-        with _smtp_open(CHECK_TIMEOUT_S) as s:
+        s = _Session(CHECK_LIMIT_S)
+        try:
             code, _ = s.mail(os.environ.get("MAIL_FROM", "").strip())
-            s.rset()
+        finally:
+            s.end()
         if code != 250:
             raise MailError("the mail server refused our sender address")
         _note(True)
@@ -336,38 +411,79 @@ def _check():
         _note(False, type(e).__name__)
 
 
+def _test_mail():
+    """The server lets us in but refused an email. Was it that email, or all of them? Only an
+    email that arrives can tell, so the owner gets one."""
+    try:
+        ok = _smtp_send(build_message("owner_test", owner()))
+        return _note(True) if ok else _note(False, "no answer")
+    except Exception as e:
+        _note(False, type(e).__name__, keep=REFUSED_S)
+
+
+def _doubt(why):
+    """An email was refused. Test at most once per DOUBT_S; nobody waits for it."""
+    if not owner():              # practice mode only: with real money ALERT_EMAIL is required
+        if why != "SMTPRecipientsRefused":
+            _note(False, why, keep=REFUSED_S)
+        return
+    with _health_lock:
+        if _health["testing"] or (_health["for"] == _settings() and time.monotonic() - _health["tested"] < DOUBT_S):
+            return
+        _health.update({"tested": time.monotonic(), "testing": True})
+
+    def test():
+        try:
+            _test_mail()
+        finally:
+            with _health_lock:
+                _health["testing"] = False
+    _spawn(test, failed=lambda: _health.update(testing=False))
+
+
+def _spawn(fn, failed):
+    try:
+        threading.Thread(target=fn, daemon=True).start()
+    except RuntimeError:                       # no more threads just now
+        failed()
+
+
 def works():
-    """True when an email would really go out now. Only the first call waits for the mail server;
-    later ones get the last answer while a stale one is checked again in the background."""
+    """True when emails go out, as far as we know. Only the first callers wait for the mail server,
+    and never longer than one check; later ones get the last answer while a stale one is checked
+    again in the background."""
     if not enabled():
         return False
     if backend() == "capture":
         return True
-    ok, fresh = _known()
+    ok, fresh, refused = _known()
     if ok is None:
-        with _check_lock:                      # everyone who asks meanwhile waits for the one check
-            if _known()[0] is None:
-                _check()
+        if _check_lock.acquire(timeout=CHECK_LIMIT_S + 3):     # everyone who asks meanwhile waits for one check
+            try:
+                if _known()[0] is None:
+                    _check()
+            finally:
+                _check_lock.release()
         return bool(_known()[0])
     if not fresh and _check_lock.acquire(blocking=False):
         def again():
             try:
-                _check()
+                _test_mail() if refused and owner() else _check()
             finally:
                 _check_lock.release()
-        threading.Thread(target=again, daemon=True).start()
+        _spawn(again, failed=_check_lock.release)
     return ok
 
 
 def why_not():
     """For the owner: the kind of failure ("SMTPAuthenticationError"), or "" when mail works."""
-    ok, _ = _known()
+    ok = _known()[0]
     with _health_lock:
         return _health["why"] if ok is False else ""
 
 
 def send(kind, to, **ctx):
-    """True when the email was accepted. Never raises."""
+    """True: accepted. None: sent, but no answer came. False: not sent. Never raises."""
     if not enabled():
         return False
     try:
@@ -375,16 +491,42 @@ def send(kind, to, **ctx):
     except Exception as e:       # our own mistake or a bad address: says nothing about the server
         sys.stderr.write(f"mail {kind} not sent: {type(e).__name__}\n")
         return False
-    try:
-        if backend() == "capture":
-            CAPTURED.append(msg)
-        else:
-            _smtp_send(msg)
-            _note(True)
+    if backend() == "capture":
+        CAPTURED.append(msg)
         return True
+    try:
+        ok = _smtp_send(msg)
+        if ok:
+            _note(True)
+        else:
+            sys.stderr.write(f"mail {kind}: no answer from the mail server\n")
+        return ok
     except Exception as e:       # an email must never break a request or a run
-        sys.stderr.write(f"mail {kind} not sent: {type(e).__name__}\n")
-        if not isinstance(e, smtplib.SMTPRecipientsRefused):     # that is one buyer's address, not our mail
-            refused = isinstance(e, (smtplib.SMTPSenderRefused, smtplib.SMTPDataError))
-            _note(False, type(e).__name__, keep=REFUSED_S if refused else None)
+        why = type(e).__name__
+        sys.stderr.write(f"mail {kind} not sent: {why}\n")
+        if why in REFUSALS:      # maybe only this email or this address, maybe everything
+            _doubt(why)
+        else:
+            _note(False, why)
         return False
+
+
+_alerted = {}                    # what -> when: the owner hears about one thing once a day
+
+
+def alert(what, *lines):
+    """Tell the owner that something needs a person. `what` names the subject: the same one is
+    mailed at most once a day. The log line always goes out. Never raises; no private data in it."""
+    sys.stderr.write("ALERT " + _safe_line(what, 80) + "\n")
+    with _health_lock:
+        t = _alerted.get(what)
+        if t is not None and time.monotonic() - t < 86400:
+            return False
+        _alerted[what] = time.monotonic()
+        while len(_alerted) > 200:
+            _alerted.pop(next(iter(_alerted)))
+    ok = bool(owner()) and send("owner_alert", owner(), items=list(lines)) is not False
+    if not ok:
+        with _health_lock:
+            _alerted.pop(what, None)
+    return ok

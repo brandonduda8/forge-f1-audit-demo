@@ -59,7 +59,9 @@ services:
         sync: false
       - key: MAIL_FROM
         sync: false
-      - key: MAIL_REPLY_TO
+      - key: MAIL_REPLY_TO          # an inbox you read: buyers are told they can reply
+        sync: false
+      - key: ALERT_EMAIL            # your own inbox: you hear here when something breaks; nothing real is sold without it
         sync: false
 
   - type: web

@@ -101,7 +101,6 @@ _refunded = OrderedDict()       # order_id -> time: refunded here, never cache a
 _not_ours = OrderedDict()       # order_id -> time: a webhook for a payment that isn't an Apex order
 _ready_sent = OrderedDict()     # order_id -> time: report-ready email went out (this process)
 _prewarming = set()             # order ids whose report is being built (or waits for a new try) in the background
-_ready_lock = threading.Lock()  # one report-ready send at a time, so it goes out once
 _paid_waiting = 0               # buyers waiting for a paid worker (monitoring waits while > 0)
 MAX_CACHE = 500
 NOT_OURS_S = 600                # ignore repeated webhooks for a non-Apex order this long
@@ -113,8 +112,10 @@ HOLD_S = 120                    # how long a built report is held while Square c
 RECHECK_S = 600                 # ask Square again whether an open report was refunded, at most this often
 MISSES_MAX = 2                  # after this many failed checks a paid order can be refunded
 PREWARM_DELAYS = (120, 600, 1800, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # new tries for a paid report
-PREWARM_TELL = 2                # from this retry on, a buyer whose site we can't check gets an email instead
+PREWARM_TELL = 2                # from this retry on, a buyer whose website we couldn't check gets an email
 READY_RETRIES = (60, 300, 900, 3600, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # the "report ready" email
+MARK_RETRIES = (30, 120, 600, 3600, 3600)
+FIND_SLOT_S = 2.0               # every lookup takes at least this long, found or not
 FIND_QUEUE = 50                 # "find my report" requests waiting for the one worker
 REFUND_RETRIES = 3              # automatic new tries for a refund that Square reports as failed later
 
@@ -158,6 +159,14 @@ def allow(kind, key, now=None):
             return False
         q.append(now)
         return True
+
+
+def give_back(kind, key):
+    """That event didn't really happen (the checker was busy): don't count it."""
+    with _lock:
+        q = _hits.get((kind, key))
+        if q:
+            q.pop()
 
 
 def blocked(kind, key, now=None):
@@ -390,7 +399,7 @@ def _paid_run(sid, ip):
             if failed and not sess.get("delivered"):
                 return _cannot_check(sess, "We couldn't check your website.")
             return 429, {"ok": False, "error": "This report was just run several times. Try again in an hour."}
-        res, refusal = _build(sid, sess)
+        res, refusal = _build(sid, sess, "paid-session")
         if refusal:
             return refusal
     return _hand_over(sid, sess, res)
@@ -400,6 +409,11 @@ def _payment(sid):
     """(paid order, None), or (None, answer) when this order can't have a report."""
     try:
         sess = pay.get_paid_order(sid)
+    except pay.NotOurs as e:
+        _remember(_not_ours, sid)            # e.g. a shop sale: don't ask Square about it for a while
+        return None, (402, {"ok": False, "error": str(e)})
+    except pay.NotPaidYet as e:              # ours; the payment may show up on the order a moment later
+        return None, (402, {"ok": False, "error": str(e), "unpaid": True})
     except pay.PaymentError as e:
         return None, (402, {"ok": False, "error": str(e)})
     except pay.SquareUnavailable:
@@ -427,16 +441,18 @@ def _cannot_check(sess, msg):
     """The answer when the site can't be checked. A refund is offered only while one is possible."""
     if sess.get("delivered"):
         return 422, {"ok": False, "refundable": False, "site": site_host(sess["website"]),
-                     "error": msg + " This report was opened before, so there is no automatic refund. Try again later, "
-                                    "or write to us and we'll help."}
+                     "error": msg + " Our records show this report was already handed over, so there is no automatic "
+                                    "refund. Try again later, or write to us and we'll sort it out."}
     return 422, {"ok": False, "refundable": True, "site": site_host(sess["website"]),
                  "error": msg + " You can try again, or refund yourself automatically below."}
 
 
-def _build(sid, sess):
-    """Run the check for a paid order. (result, None) or (None, answer)."""
+def _build(sid, sess, limit):
+    """Run the check for a paid order. (result, None) or (None, answer). limit: the kind of
+    allowance the caller used, given back when the checker was too busy to start."""
     res = run_checkup(PLAN_MODE[plan_of(sess)], sess["website"])
     if res.get("busy"):
+        give_back(limit, sid)
         return None, (503, {"ok": False, "error": res["error"]})
     broken = not res.get("ok") and not (res.get("input_error") or res.get("fatal"))
     if broken:                               # our checker failed, not (as far as we know) their site
@@ -509,7 +525,7 @@ def _after_delivery(sid, sess, purchase_res):
             if f is not None:
                 f(sess, last=int(time.time()), month=None, failing=monitor.ids_of(monitor.issues_of(purchase_res)),
                   not_measured=monitor.not_measured_of(purchase_res))
-        if send_report_ready(sid, sess) is None:
+        if send_report_ready(sid) is None:
             chase_ready_mail(sid)
     except Exception as e:   # never takes the server down
         sys.stderr.write(f"after-delivery step failed: {type(e).__name__}\n")
@@ -713,9 +729,12 @@ def _start_find_worker():
 def _find_work():
     while True:
         email, want = _find_queue.get()
+        end = time.monotonic() + FIND_SLOT_S
         try:
             _email_links(email, want)
         finally:
+            # how fast the queue moves must not say whether someone is a customer
+            time.sleep(max(0.0, end - time.monotonic()))
             _find_queue.task_done()
 
 
@@ -738,7 +757,7 @@ def _email_links(email, want):
                 continue
             seen.add(f["order_id"])
             hits.append({"order_id": f["order_id"], "site": want, "created": f.get("created")})
-        if hits and mailer.send("find_links", email, items=hits[:mailer.FIND_MAX]):
+        if hits and mailer.send("find_links", email, items=hits[:mailer.FIND_MAX]) is not False:
             for kind, key in (("find-mail", pair), ("find-mail-day", email), ("find-mail-all", "*")):
                 allow(kind, key)               # only an email that went out counts
     except Exception as e:
@@ -748,10 +767,11 @@ def _email_links(email, want):
 def can_sell(plan):
     """Real money is only taken while a buyer who closes the tab still gets what they paid for:
     Square's payment notice starts the report, and our email brings the link. So with production
-    Square both must work, not just be switched on. Practice mode (Square sandbox) needs neither,
+    Square both must work, not just be switched on, and the owner's own address must be set, to
+    hear about trouble. Practice mode (Square sandbox) needs neither,
     except for Monthly Monitoring, whose buyers must always get the terms and cancel link."""
     if pay.env_name() == "production":
-        return pay.webhook_ready() and mailer.works()
+        return pay.webhook_ready() and bool(mailer.owner()) and mailer.works()
     return plan != "monitor" or mailer.works()
 
 
@@ -945,45 +965,84 @@ def monitor_terms():
     return {"first_cents": info.get("first_cents") or cents, "cents": cents}
 
 
-def send_report_ready(order_id, sess=None):
+_sending = set()                # emails being sent right now (order ids and trouble keys)
+_unsure = OrderedDict()         # email key -> how often we never heard whether it was accepted
+
+
+@contextmanager
+def _one_sender(key):
+    """Yields False while another thread is sending this same email."""
+    with _lock:
+        mine = key not in _sending
+        if mine:
+            _sending.add(key)
+    try:
+        yield mine
+    finally:
+        if mine:
+            with _lock:
+                _sending.discard(key)
+
+
+def _went_out(key, answer):
+    """Did this email go out? When the mail server took it but never answered, a second try is
+    worth a possible double; a third isn't."""
+    if answer is not None:
+        return bool(answer)
+    with _lock:
+        _unsure[key] = _unsure.get(key, 0) + 1
+        while len(_unsure) > 1000:
+            _unsure.popitem(last=False)
+        return _unsure[key] >= 2
+
+
+def _mark_on_order(sess, flag):
+    """The durable note that this buyer was mailed. Tried again until Square has it, because
+    after a restart it is the only thing that stops a second email."""
+    def mark():
+        return pay.mark_mailed(sess, flag)
+    if not mark():
+        jobs.later("mark:%s:%s" % (flag, sess["order_id"]), mark, MARK_RETRIES)
+
+
+def send_report_ready(order_id):
     """Email the buyer that the report is ready, once per order, even across a wiped disk
-    (the order's ready_mailed flag in Square is the durable mark). Never raises.
+    (the order's mailed flag in Square is the durable mark). Never raises.
     True: sent now. False: nothing to send. None: it should go out but couldn't, so try again."""
     if not mailer.enabled():
         return False
     key = "report_ready:" + order_id
-    with _ready_lock:
-        with _lock:
-            if order_id in _ready_sent:
-                return False
-        st = data()
+    with _one_sender(key) as mine:
+        if not mine:
+            return False
+        if _emailed(order_id):
+            return False
         try:
-            if st is not None and st.email_sent(key):
-                return False
-            if sess is None:
-                sess = pay.get_paid_order(order_id)
+            sess = pay.get_paid_order(order_id)
             if sess.get("ready_mailed"):
                 _remember(_ready_sent, order_id)
                 return False
-            to = (sess.get("buyer_email") or "").strip()
             if sess.get("refund_started"):                # may still be turned down: not settled
                 return False
-            if sess.get("refunded") or not mailer.valid_address(to):
+            to = (sess.get("buyer_email") or "").strip()
+            if sess.get("refunded"):
+                return False
+            if not mailer.valid_address(to):
                 _remember(_ready_sent, order_id)          # nobody to write to: don't ask again
+                sys.stderr.write("a paid order has no email address, so its buyer gets no email\n")
                 return False
             if not mailer.works():
                 return None
             plan = plan_of(sess)
-            ok = mailer.send("report_ready", to, order_id=order_id, site=site_host(sess["website"]),
-                             plan=plan, terms=monitor_terms() if plan == "monitor" else None)
-            if ok:
-                _remember(_ready_sent, order_id)
-                if st is not None:
-                    st.claim_email(key)
-                mark = getattr(pay, "mark_ready_mailed", None)
-                if mark is not None and not mark(sess):
-                    sys.stderr.write("warning: could not record the report email on the payment\n")
-            return True if ok else None
+            ok = _went_out(key, mailer.send(
+                "report_ready", to, order_id=order_id, site=site_host(sess["website"]), plan=plan,
+                terms=monitor_terms() if plan == "monitor" else None))
+            if not ok:
+                return None
+            _remember(_ready_sent, order_id)
+            _note_sent(key)
+            _mark_on_order(sess, "ready")
+            return True
         except pay.PaymentError:
             return False
         except Exception as e:
@@ -991,46 +1050,47 @@ def send_report_ready(order_id, sess=None):
             return None
 
 
+def _note_sent(key):
+    st = data()
+    if st is not None:
+        try:
+            st.claim_email(key)
+        except Exception as e:
+            sys.stderr.write(f"could not note an email: {type(e).__name__}\n")
+
+
 def chase_ready_mail(order_id):
     """The buyer has (or can have) the report but not the email with its link: keep trying."""
     if mailer.enabled() and not _emailed(order_id):
-        jobs.later("ready:" + order_id, lambda: send_report_ready(order_id) is not None, READY_RETRIES)
+        jobs.later("ready:" + order_id, lambda: send_report_ready(order_id) is not None, READY_RETRIES, lane="mail")
 
 
 def send_check_trouble(order_id):
     """Paid, but we couldn't build the report: tell the buyer where to try again or get their money
     back. Once per order. True when it's settled, False when it's worth another try."""
     key = "check_trouble:" + order_id
-    if _emailed(order_id):
-        return True
-    with _ready_lock:
-        return _send_check_trouble(order_id, key)
-
-
-def _send_check_trouble(order_id, key):
-    with _lock:
-        if key in _ready_sent:
+    with _one_sender(key) as mine:
+        if not mine or _emailed(order_id) or _emailed(order_id, key):
             return True
-    try:
-        st = data()
-        if st is not None and st.email_sent(key):
+        try:
+            sess = pay.get_paid_order(order_id)
+            to = (sess.get("buyer_email") or "").strip()
+            if (sess.get("refunded") or sess.get("refund_started") or sess.get("delivered") or sess.get("ready_mailed")
+                    or sess.get("trouble_mailed") or _built(order_id) is not None or not mailer.valid_address(to)):
+                return True
+            if not mailer.works():
+                return False
+            if not _went_out(key, mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"]))):
+                return False
+            _remember(_ready_sent, key)
+            _note_sent(key)
+            _mark_on_order(sess, "trouble")
             return True
-        sess = pay.get_paid_order(order_id)
-        to = (sess.get("buyer_email") or "").strip()
-        if (sess.get("refunded") or sess.get("refund_started") or sess.get("delivered")
-                or _built(order_id) is not None or not mailer.valid_address(to)):
+        except pay.PaymentError:
             return True
-        if not mailer.works() or not mailer.send("check_trouble", to, order_id=order_id, site=site_host(sess["website"])):
+        except Exception as e:
+            sys.stderr.write(f"trouble email skipped: {type(e).__name__}\n")
             return False
-        _remember(_ready_sent, key)
-        if st is not None:
-            st.claim_email(key)
-        return True
-    except pay.PaymentError:
-        return True
-    except Exception as e:
-        sys.stderr.write(f"trouble email skipped: {type(e).__name__}\n")
-        return False
 
 
 def prewarm(order_id):
@@ -1038,23 +1098,22 @@ def prewarm(order_id):
     then email the buyer once that it is ready. It isn't handed over yet: only the buyer
     opening it counts as delivered. A payment that isn't an Apex order (a shop sale, a
     renewal invoice) stops at the payment check and is remembered for a while, so Square's
-    repeated events don't ask Square again and again. False: no report yet, try again later."""
+    repeated events don't ask Square again and again. False: no report yet, try again later;
+    "checked": the same, and we really tried their website."""
     try:
         with order_lock(order_id, timeout=REPORT_WAIT_S) as mine:
             if not mine:
                 return False
             sess, refusal = _payment(order_id)
             if refusal:
-                if refusal[0] == 402:
-                    _remember(_not_ours, order_id)
-                return refusal[0] != 503
+                return refusal[0] != 503 and not refusal[1].get("unpaid")
             if _cached(order_id) is None and _built(order_id) is None:
                 if not sess.get("delivered"):
                     if not allow("prewarm", order_id):
                         return False
-                    _, refusal = _build(order_id, sess)
+                    _, refusal = _build(order_id, sess, "prewarm")
                     if refusal:
-                        return False
+                        return "checked" if refusal[0] == 422 else False
         if send_report_ready(order_id) is None:
             chase_ready_mail(order_id)
         return True
@@ -1064,29 +1123,41 @@ def prewarm(order_id):
 
 
 def start_prewarm(order_id):
-    """In the background, with new tries. When the third one fails too, the buyer gets an email,
-    because someone who closed the tab after paying would otherwise never hear from us. Only when
-    that can't go out either (Square or our mail is down) do we go on trying. Square sends several
-    notices per payment: one round at a time per order."""
+    """In the background, with new tries. When the third try fails too, and we really tried
+    their website, the buyer gets an email, because someone who closed the tab after paying would otherwise never
+    hear from us. While the reason is on our side (Square, our mail or the checker is busy or
+    down) we go on trying instead. Square sends several notices per payment: one round at a time
+    per order."""
     with _lock:
         if order_id in _prewarming:
             return
         _prewarming.add(order_id)
-    threading.Thread(target=_prewarm_round, args=(order_id, 0), daemon=True).start()
+    _start_round(order_id, 0, 0)
 
 
-def _prewarm_round(order_id, tries):
+def _start_round(order_id, tries, checked):
+    try:
+        threading.Thread(target=_prewarm_round, args=(order_id, tries, checked), daemon=True).start()
+    except RuntimeError:                       # no more threads just now: Square's next notice starts over
+        with _lock:
+            _prewarming.discard(order_id)
+        raise
+
+
+def _prewarm_round(order_id, tries, checked):
     going_on = False
     try:
-        if prewarm(order_id) is not False:
+        got = prewarm(order_id)
+        if got is True:
             return
-        if tries == PREWARM_TELL:
+        checked += got == "checked"
+        last = tries >= len(PREWARM_DELAYS)
+        if ((checked and tries >= PREWARM_TELL) or last) and send_check_trouble(order_id):
             sys.stderr.write("a paid report could not be built\n")
-        if tries >= PREWARM_TELL and send_check_trouble(order_id):
             return
-        if tries < len(PREWARM_DELAYS):
-            again = threading.Thread(target=_prewarm_round, args=(order_id, tries + 1), daemon=True)
-            going_on = jobs.later(f"prewarm:{order_id}:{tries}", lambda: again.start() or True, [PREWARM_DELAYS[tries]])
+        if not last:
+            going_on = jobs.later(f"prewarm:{order_id}:{tries}",
+                                  lambda: _start_round(order_id, tries + 1, checked) or True, [PREWARM_DELAYS[tries]])
     finally:
         if not going_on:
             with _lock:
@@ -1123,13 +1194,14 @@ def handle_webhook(raw, signature):
     return 200, {"ok": True}
 
 
-def _emailed(oid):
+def _emailed(oid, key=None):
+    """This buyer has the report-ready email (or, with a key, that other one), as far as this server knows."""
     with _lock:
-        if oid in _ready_sent:
+        if (key or oid) in _ready_sent:
             return True
     st = data()
     try:
-        return st is not None and st.email_sent("report_ready:" + oid)
+        return st is not None and st.email_sent(key or "report_ready:" + oid)
     except Exception:
         return True
 
@@ -1334,6 +1406,9 @@ def check_startup():
         sys.stderr.write(f"warning: ADMIN_TOKEN is shorter than {ADMIN_MIN_LEN} characters, so admin is off\n")
     if mailer.backend() != "off" and not mailer.enabled():
         sys.stderr.write("warning: MAIL_BACKEND is on but SMTP_HOST, MAIL_FROM or SITE_ORIGIN is missing; no email is sent\n")
+    if mailer.enabled() and not mailer.owner():
+        sys.stderr.write("warning: ALERT_EMAIL is missing" + (", so nothing is on sale\n" if pay.env_name() == "production"
+                                                              else ", so nobody hears when something breaks\n"))
     if pay.env_name() == "production" and not mailer.enabled():
         sys.stderr.write("warning: buyer emails are off, so checkout stays off with production Square "
                          "(a buyer who closes the tab could not get the report back)\n")
