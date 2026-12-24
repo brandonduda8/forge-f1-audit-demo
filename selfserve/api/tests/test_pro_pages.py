@@ -409,7 +409,9 @@ def test_pro_run_request_cap_honoured(pro_site):
     assert res["ok"] and res["requests_made"] <= 8
     assert len(res["report"]["pages"]) == 4
     nm = {n["id"] for n in res["report"]["not_measured"]}
-    assert {"4.3", "6.6"} <= nm                 # the homepage's own cut is not measured, not failed
+    assert {"1.5", "1.6"} <= nm                 # the homepage's own cut is not measured, not failed
+    links = [f for f in res["report"]["findings"] if f["id"] == "6.6"]
+    assert links and " of the 7 links" in links[0]["measured"]     # what was found stands, and says how far it got
     cut = [p for p in res["report"]["pages"] if not p["issues"] and not p["passed"]]
     assert cut                                   # the budget ran out before every page was fetched
     for p in res["report"]["pages"]:
