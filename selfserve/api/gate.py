@@ -10,6 +10,8 @@ Python's own server gives every connection a thread for as long as the other sid
   * a request, headers included, is at most MAX_REQUEST bytes
 A connection is only watched, never the work behind it: building a report may take minutes.
 """
+import json
+import re
 import socket
 import sys
 import threading
@@ -22,6 +24,21 @@ WRITE_S = 60
 MAX_REQUEST = 100 * 1024
 BUSY = (b"HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\nRetry-After: 10\r\n"
         b"Connection: close\r\n\r\n" + b'{"ok": false, "error": "We are very busy just now. Try again in a minute."}')
+
+
+MAX_DEPTH = 100
+_STRINGS = re.compile(r'"(?:[^"\\]|\\.)*"?', re.S)      # (an unclosed one runs to the end: always one pass)
+
+
+def read_json(text, **kw):
+    """json.loads for text a stranger wrote. Python's reader calls itself once for every "[" inside a "[": enough of them
+    can end the whole process, not just raise an error, where a thread has a small stack. Too deep: ValueError."""
+    depth = 0
+    for m in re.finditer(r"[\[{\]}]", _STRINGS.sub("", text)):
+        depth += 1 if m.group() in "[{" else -1
+        if depth > MAX_DEPTH:
+            raise ValueError("nested too deeply")
+    return json.loads(text, **kw)
 
 
 class TooBig(Exception):

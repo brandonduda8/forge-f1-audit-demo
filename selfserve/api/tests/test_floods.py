@@ -3,6 +3,7 @@ The real server class and handler on loopback; no network."""
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -439,6 +440,32 @@ def test_a_slow_square_does_not_let_checkouts_take_every_seat(web, sq, monkeypat
 def test_a_mistyped_address_costs_the_visitor_no_free_check(web, monkeypatch):
     assert [call(base(web), "/api/check", {"url": "not an address"})[0] for _ in range(8)] == [400] * 8
     assert call(base(web), "/api/check", {"url": "fine.example"})[0] == 200
+
+
+@pytest.mark.parametrize("text", ["[" * 40000, '{"a":' * 9000, '["\\"]", ' * 9000])
+def test_deeply_nested_text_never_ends_the_process(text):
+    """On Python 3.12 and 3.13 it did, in a thread with a small stack: a crash, not an error that can be caught."""
+    code = ("import sys, threading; sys.path[:0] = %r; import gate, f1_read\n"
+            "threading.stack_size(512 * 1024); got = []\n"
+            "def go():\n for f in (gate.read_json, f1_read.read_json):\n  try: f(%r)\n  except ValueError: got.append(1)\n"
+            "t = threading.Thread(target=go); t.start(); t.join(); print(len(got))") % (
+                [os.path.dirname(server.__file__), os.path.join(server.REPO if hasattr(server, "REPO") else os.path.abspath(
+                    os.path.join(os.path.dirname(server.__file__), "..", "..")), "f1-audit-product", "tools")], text)
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert (r.returncode, r.stdout.strip()) == (0, "2"), r.stderr[-500:]
+
+
+def test_looking_for_depth_takes_one_pass():
+    t = time.process_time()
+    for text in ('\\"' * 50000, '"' + '\\"' * 50000, '"\\' * 50000, '"' * 99999):
+        with pytest.raises(ValueError):
+            gate.read_json(text)
+    assert time.process_time() - t < 3
+
+
+def test_brackets_inside_words_and_ordinary_depth_are_fine():
+    assert gate.read_json(json.dumps({"a": "[" * 500, "b": [[[1]]]})) == {"a": "[" * 500, "b": [[[1]]]}
+    assert gate.read_json("[" * 100 + "]" * 100) and pytest.raises(ValueError, gate.read_json, "[" * 101 + "]" * 101)
 
 
 def test_one_made_up_id_is_looked_up_once(web, monkeypatch):

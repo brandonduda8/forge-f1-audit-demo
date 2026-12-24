@@ -28,6 +28,21 @@ SILENT = {"script", "style", "noscript", "template", "title", "head", "svg"}
 MAX_TEXT = 200_000
 
 
+MAX_DEPTH = 100
+_STRINGS = re.compile(r'"(?:[^"\\]|\\.)*"?', re.S)      # (an unclosed one runs to the end: always one pass)
+
+
+def read_json(text, **kw):
+    """json.loads for text a stranger wrote. Python's reader calls itself once for every "[" inside a "[": enough of them
+    can end the whole process, not just raise an error, where a thread has a small stack. Too deep: ValueError."""
+    depth = 0
+    for m in re.finditer(r"[\[{\]}]", _STRINGS.sub("", text)):
+        depth += 1 if m.group() in "[{" else -1
+        if depth > MAX_DEPTH:
+            raise ValueError("nested too deeply")
+    return json.loads(text, **kw)
+
+
 def squash(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
@@ -314,10 +329,10 @@ def json_ld(soup):
         if not raw.strip():
             continue
         try:
-            d = json.loads(raw, strict=False)
+            d = read_json(raw, strict=False)
         except (ValueError, RecursionError):
             try:
-                d = json.loads(re.sub(r",\s*([}\]])", r"\1", raw), strict=False)
+                d = read_json(re.sub(r",\s*([}\]])", r"\1", raw), strict=False)
             except (ValueError, RecursionError):
                 bad += 1
                 continue
@@ -586,7 +601,7 @@ def nothing_there(soup, raw=""):
     start = (raw or "")[:4000].lstrip("\ufeff \t\r\n")
     if start[:1] in "{[" and "<" not in start[:200]:
         try:
-            json.loads(raw.strip().lstrip("\ufeff"))
+            read_json(raw.strip().lstrip("\ufeff"))
             return "data"
         except (ValueError, RecursionError):
             if re.match(r'[{\[]\s*[{\["]', start):

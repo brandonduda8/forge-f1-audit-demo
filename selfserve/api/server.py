@@ -2028,7 +2028,7 @@ def event_kind(event):
 def handle_webhook(raw, signature):
     if not pay.verify_webhook(raw, signature):
         try:                                 # only one about an order that we know is paid means anything (see _notices_problem)
-            oid = pay.paid_order_id_from_event(json.loads(raw.decode())) if signature else None
+            oid = pay.paid_order_id_from_event(gate.read_json(raw.decode())) if signature else None
         except (ValueError, AttributeError, TypeError, RecursionError):
             oid = None
         with _lock:
@@ -2038,7 +2038,7 @@ def handle_webhook(raw, signature):
     _notices["last"] = time.time()
     _save_notice()
     try:
-        event = json.loads(raw.decode())
+        event = gate.read_json(raw.decode())
     except Exception:
         return 400, {"ok": False}
     kind, oid = event_kind(event)
@@ -2161,7 +2161,7 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
         raw = self.read_body(MAX_BODY)
         self._phase("work")
         try:
-            d = json.loads((raw or b"").decode())
+            d = gate.read_json((raw or b"").decode())
         except (ValueError, RecursionError):
             return None
         return d if isinstance(d, dict) else None
