@@ -17,6 +17,8 @@ without an error or a redirect.
   homepage are reused from `cache` instead of being fetched again.
 * It stops cleanly before the run's request or time budget runs out: a page it
   did not get to is listed with every check "not measured", never failed.
+* robots.txt means the same everywhere (robots_verdict): an answer is its rules, a 4xx means
+  there are none, and an error or silence means we stay out of the other pages.
 * robots.txt paths are compared in one normalized, percent-encoded form, and a
   redirect is followed one hop at a time: an address robots.txt disallows is not
   requested, and a page that redirects there is "not measured".
@@ -26,6 +28,8 @@ without an error or a redirect.
 
 Nothing here touches the grade: these results are reported beside it.
 """
+import functools
+import gc
 import re
 import time
 import unicodedata
@@ -33,6 +37,7 @@ from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
+import f1_net
 import f1_read as rd
 import f1_trust
 
@@ -44,6 +49,7 @@ THIN_WORDS = 150
 TITLE_MAX = 65
 DESC_MAX = 160
 ROBOTS_MAX_BYTES = 500 * 1024
+HOME_TAGS, PAGE_TAGS = 160_000, 50_000   # "<" signs in a page we still parse: each element costs about a kilobyte of memory
 MAX_SITEMAP_LOCS = 2000
 MAX_HOPS = 5                         # redirects followed for one extra page, each one a counted request
 BROKEN_STATUS = (404, 410)           # the page is gone; any other error status means the site refused us
@@ -77,11 +83,15 @@ KEYWORDS = [
 ]
 PAGE_EXT = {"", ".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".cfm"}
 SRC_RANK = {"nav": 0, "page": 1, "sitemap": 2}
-LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
+LOC_RE = re.compile(r"<loc>\s*([^<\s]{1,2000})\s*</loc>", re.I)
+# "?page_id=2": how a website without nice addresses names its pages. Any other query is a copy, a filter or a session.
+PAGE_QUERY = re.compile(r"^(?:page_id|p|page|pageid|id|pg|view)=[\w-]{1,60}$")
+QUERY_PATH = re.compile(r"(?:/|\.(?:php|aspx?|cfm|jsp))$", re.I)
 
 R_BUDGET = "our checker hit its time or request limit before it got to this page"
 R_ROBOTS_FINAL = "the page sends visitors on to an address that your website asks robots not to visit (robots.txt)"
 R_BAD_REDIRECT = "the page sends visitors on to an address that is not a valid web address"
+R_CIRCLE = "the page sends visitors around in a circle"
 R_HOPS = "the page sends visitors on too many times"
 
 
@@ -89,6 +99,7 @@ def r_refused(status):
     return f"your website refused our checker (HTTP {status})"
 
 
+R_PACKED = "the page arrives packed in a way our checker can't open (compression)"
 R_BOT_CHECK = "your website refused our checker and asked it to prove that it is human (bot-check page)"
 
 
@@ -139,7 +150,8 @@ def parse_robots(text, token=UA_TOKEN):
     """Allow/Disallow rules that apply to one robot (us, unless told otherwise): its own group if the
     file has one, else '*'."""
     groups, cur, in_agents = [], None, False
-    for raw in (text or "")[:ROBOTS_MAX_BYTES].splitlines():
+    text = (text or "")[:ROBOTS_MAX_BYTES].lstrip("\ufeff\u00ef\u00bb\u00bf \t\r\n")      # a byte order mark is not part of the first line
+    for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if ":" not in line:
             continue
@@ -165,23 +177,58 @@ def parse_robots(text, token=UA_TOKEN):
     return rules
 
 
+R_ROBOTS_ERROR = "the file with your rules for robots gave an error, so we stayed out of your other pages (robots.txt, HTTP %s)"
+R_ROBOTS_SILENT = "we could not read your rules for robots, so we stayed out of your other pages (robots.txt)"
+
+
+def robots_verdict(status, text="", looks_like_a_page=False):
+    """The one rule for robots.txt, for every part of the checker (RFC 9309): (rules, why not).
+    2xx: its rules, and a web page in its place has none. 4xx: there are no rules. An error of the server or no
+    answer: nobody knows what it asks, so rules is None and other pages are left alone."""
+    if status is None:
+        return None, R_ROBOTS_SILENT
+    if status >= 500 or 300 <= status < 400:
+        return None, R_ROBOTS_ERROR % status
+    return ([] if status >= 400 or looks_like_a_page else parse_robots(text)), None
+
+
 def robots_sitemaps(text):
+    text = (text or "").lstrip("\ufeff\u00ef\u00bb\u00bf")
     return [line.split(":", 1)[1].strip() for line in (text or "")[:ROBOTS_MAX_BYTES].splitlines()
             if line.split(":", 1)[0].strip().lower() == "sitemap" and ":" in line]
 
 
-def header_noindex(resp):
-    """Does an X-Robots-Tag header hide the page from every robot, or from Google?"""
-    h = str((getattr(resp, "headers", None) or {}).get("X-Robots-Tag", "")).lower()
-    for part in re.split(r",(?=\s*[\w-]+\s*:)", h):
-        m = re.match(r"\s*([\w-]+)\s*:\s*(.*)$", part)
-        who, what = (m.group(1), m.group(2)) if m and m.group(1) not in ("unavailable_after", "max-snippet",
-                                                                          "max-image-preview", "max-video-preview") else ("*", part)
-        if who in ("*", "googlebot", "robots") and re.search(r"\b(noindex|none)\b", what):
+HAS_VALUE = {"unavailable_after", "max-snippet", "max-image-preview", "max-video-preview"}
+
+
+def says_noindex(value, robots=("robots", "googlebot", "*")):
+    """Does the text of a robots meta tag or an X-Robots-Tag header keep a page out of Google? Whole directives
+    are compared: "max-image-preview:none" only switches off previews, and "noindexed" is no directive. In a header,
+    "otherbot: noindex" speaks to that robot alone."""
+    who = "*"
+    for part in re.split(r"[,;\s]+", re.sub(r"\s*:\s*", ":", str(value or "")[:2000].lower())):
+        name, colon, val = part.partition(":")
+        if colon and name in HAS_VALUE:
+            continue
+        if colon:
+            who, part = name, val.rpartition(":")[2]
+        if part in ("noindex", "none") and who in robots:
             return True
     return False
 
 
+def header_noindex(resp):
+    """Does an X-Robots-Tag header hide the page from every robot, or from Google?"""
+    return says_noindex((getattr(resp, "headers", None) or {}).get("X-Robots-Tag", ""))
+
+
+def tag_noindex(soup):
+    """Does a robots tag in the page do so?"""
+    return any(says_noindex(m.get("content")) for m in soup.find_all("meta")
+               if str(m.get("name") or "").strip().lower() in ("robots", "googlebot"))
+
+
+@functools.lru_cache(maxsize=32768)
 def norm_path(s):
     """A path in the one form robots.txt matching compares (RFC 9309 2.2.2): characters outside
     ASCII (as UTF-8) and unsafe ASCII percent-encoded, %xx in upper case, and %xx of an unreserved
@@ -196,24 +243,36 @@ def norm_path(s):
     return re.sub(r"%([0-9A-Fa-f]{2})", fix, s)
 
 
-def _rule_re(pattern):
-    pattern = norm_path(pattern)
+def rule_matches(pattern, path):
+    """Does a robots.txt path (with * for anything and $ for the end) fit this path? Both normalized. The pieces
+    between the stars are looked for one after the other, so no pattern can make this slow."""
     anchored = pattern.endswith("$")
-    body = pattern[:-1] if anchored else pattern
-    return re.compile(".*".join(re.escape(p) for p in body.split("*")) + ("$" if anchored else ""))
+    first, *rest = (pattern[:-1] if anchored else pattern).split("*")
+    if not path.startswith(first):
+        return False
+    at = len(first)
+    if not rest:
+        return not anchored or at == len(path)
+    last = rest.pop() if anchored else ""
+    for piece in rest:
+        found = path.find(piece, at)
+        if found < 0:
+            return False
+        at = found + len(piece)
+    return len(path) - len(last) >= at and path.endswith(last)
 
 
 def robots_allowed(rules, path):
     """Longest matching rule wins; Allow wins a tie; no matching rule means allowed."""
-    path = norm_path(path)
+    path = norm_path(path[:4000])
     if path == "/robots.txt":
         return True
     best_len, allow = -1, True
     for is_allow, pat in rules:
-        if _rule_re(pat).match(path):
-            n = len(norm_path(pat))
-            if n > best_len or (n == best_len and is_allow):
-                best_len, allow = n, is_allow
+        pat = norm_path(pat)
+        n = len(pat)
+        if (n > best_len or (n == best_len and is_allow)) and rule_matches(pat, path):
+            best_len, allow = n, is_allow
     return allow
 
 
@@ -230,9 +289,20 @@ def _origin(u):
 
 def page_key(u):
     """Dedupe key: same path with or without a trailing slash or index.html is one page."""
-    path = urlparse(u).path or "/"
-    path = re.sub(r"/index\.(html?|php)$", "/", path, flags=re.I)
-    return path.rstrip("/") or "/"
+    p = urlparse(u)
+    path = re.sub(r"/index\.(html?|php)$", "/", p.path or "/", flags=re.I)
+    path = path.rstrip("/") or "/"
+    return f"{path}?{p.query}" if page_query(p) else path
+
+
+def page_query(p):
+    """Is this address a page of its own because of what follows the question mark ("/?page_id=2")?"""
+    return bool(PAGE_QUERY.match(p.query or "") and QUERY_PATH.search(p.path or "/"))
+
+
+def shown_path(url):
+    p = urlparse(url)
+    return (p.path or "/") + (f"?{p.query}" if page_query(p) else "")
 
 
 def _candidate(href, base, origin):
@@ -247,13 +317,13 @@ def _candidate(href, base, origin):
         return None
     if p.scheme not in ("http", "https") or p.scheme != origin[0] or not _same_host((p.netloc or "").lower(), origin[1]):
         return None
-    if p.query or p.params or p.username or p.password:
-        return None                           # query strings: duplicates and session links
+    if (p.query and not page_query(p)) or p.params or p.username or p.password or "/cdn-cgi/" in p.path or len(full) > 2000:
+        return None                           # query strings: duplicates and session links; /cdn-cgi/: Cloudflare's own
     last = (p.path or "/").rsplit("/", 1)[-1]
     ext = ("." + last.rsplit(".", 1)[-1].lower()) if "." in last else ""
     if ext not in PAGE_EXT:
         return None                           # a file, not a page
-    return urlunparse((p.scheme, origin[1], p.path or "/", "", "", ""))
+    return urlunparse((p.scheme, origin[1], p.path or "/", "", p.query, ""))
 
 
 def _keyword(u):
@@ -318,7 +388,7 @@ def choose_pages(home_url, links, locs, rules=None, max_pages=MAX_PAGES):
         k = page_key(u)
         if k == home:
             continue
-        if rules is not None and not robots_allowed(rules, urlparse(u).path or "/"):
+        if rules is not None and not robots_allowed(rules, shown_path(u)):
             continue
         if k in cands:
             c = cands[k]
@@ -353,32 +423,56 @@ def _nm(cid, reason):
 
 
 def unmeasured_page(url, reason, title=""):
-    return {"url": url, "path": urlparse(url).path or "/", "title": title, "issues": [], "passed": 0,
+    return {"url": url, "path": shown_path(url), "title": title, "issues": [], "passed": 0,
             "not_measured": [_nm(cid, reason) for cid, _l in CHECKS]}
 
 
-def soup_of(raw):
+class TooManyTags(Exception):
+    """The page has more pieces than our checker can take apart in the memory it has."""
+
+
+def _parse(markup, tags):
+    n = markup.count(b"<" if isinstance(markup, bytes) else "<")
+    if n > tags:
+        raise TooManyTags(f"{n} tags")
+    return BeautifulSoup(markup, "lxml")
+
+
+def soup_of(raw, tags=PAGE_TAGS):
     """Parse a page's bytes when nobody said how its text is encoded: valid UTF-8 is UTF-8, anything
     else goes by the page's own <meta charset>, or the parser's best guess."""
     try:
-        return BeautifulSoup(raw.decode("utf-8"), "lxml")
+        return _parse(raw.decode("utf-8"), tags)
     except UnicodeDecodeError:
         # a cut-off last character is not a reason to guess the encoding
         try:
-            return BeautifulSoup(raw[:-3].decode("utf-8") if len(raw) > 200 else raw, "lxml")
+            return _parse(raw[:-3].decode("utf-8") if len(raw) > 200 else raw, tags)
         except UnicodeDecodeError:
-            return BeautifulSoup(raw, "lxml")
+            return _parse(raw, tags)
 
 
-def page_soup(resp):
+def page_soup(resp, tags=PAGE_TAGS):
     """Parse a page. Without a charset in Content-Type, requests decodes HTML as Latin-1, so a
     UTF-8 link like /caf\u00e9 would read as /caf\u00c3\u00a9 (wrong page, wrong robots match); the raw
-    bytes let the page speak for itself instead."""
+    bytes let the page speak for itself instead. Bytes that are valid UTF-8 with accents in them are UTF-8
+    whatever the server says."""
     ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type", "")).lower()
     raw = getattr(resp, "content", None)
-    if isinstance(raw, bytes) and raw and "charset=" not in ctype:
-        return soup_of(raw)
-    return BeautifulSoup(resp.text or "", "lxml")
+    if isinstance(raw, bytes) and raw:
+        if "charset=" not in ctype:
+            return soup_of(raw, tags)
+        try:
+            return _parse(raw.decode("utf-8-sig"), tags)
+        except UnicodeDecodeError:
+            pass
+    return _parse(resp.text or "", tags)
+
+
+def let_go(soup):
+    """Give a parsed page's memory back now: its parts point at each other, so only the collector can free them."""
+    if soup is not None:
+        soup.__dict__.clear()                # it points at its last part, and through that at every other one
+    gc.collect()
 
 
 _meta = rd.meta
@@ -400,7 +494,7 @@ def check_content(url, resp, soup, home):
         nonlocal passed
         passed += 1
 
-    here_ = _here(urlparse(url).path)
+    here_ = _here(shown_path(url))
     title = _clean(rd.page_title(soup), 300)
     if not title:
         issues.append(_issue("title", "This page has no title", "MAJOR", _todo(
@@ -487,9 +581,7 @@ def check_content(url, resp, soup, home):
                 "Add what people ask you about this topic, in your own words.",
                 f"Please add more text to {here_}. We will send you the words.")))
 
-    robots_meta = " ".join(str(m.get("content", "")) for m in soup.find_all("meta")
-                           if str(m.get("name", "")).strip().lower() in ("robots", "googlebot")).lower()
-    in_page = re.search(r"\b(noindex|none)\b", robots_meta) is not None
+    in_page = tag_noindex(soup)
     if in_page or header_noindex(resp):
         where = "noindex tag" if in_page else "X-Robots-Tag header"
         issues.append(_issue("noindex", "This page tells Google to stay away", "MAJOR", _todo(
@@ -524,7 +616,7 @@ def check_content(url, resp, soup, home):
             issues.append(_issue("canonical", "The page names another website as its main address", "MAJOR", _todo(
                 f'It names "{quoted(target_host, 60)}". Google may list that website instead of this page.', fix_it,
                 f"Please correct the main address in the code of {here_} so that it is our own (canonical link).")))
-        elif page_key(target) != page_key(here):
+        elif page_key(target) != page_key(here) and not (page_query(urlparse(here)) and page_key(target) != "/"):
             issues.append(_issue("canonical", "The page names a different page as its main address", "MAJOR", _todo(
                 f'It names "{quoted(urlparse(target).path or "/", 60)}". Google may leave this page out.', fix_it,
                 f"Please correct the main address in the code of {here_} (canonical link).")))
@@ -546,9 +638,10 @@ def _classify(e):
     return "the page did not load this time", False
 
 
-def check_page(url, resp, home):
-    """One page dict from a response (redirects already followed)."""
-    page = {"url": url, "path": urlparse(url).path or "/", "title": "", "issues": [], "passed": 0,
+def check_page(url, resp, home, linked=True):
+    """One page dict from a response (redirects already followed). linked: does the homepage link to it, or did
+    only the site's list of pages (sitemap) name it?"""
+    page = {"url": url, "path": shown_path(url), "title": "", "issues": [], "passed": 0,
             "not_measured": []}
     this = _here(page["path"])
     status = resp.status_code
@@ -558,9 +651,11 @@ def check_page(url, resp, home):
         # 401, 403, 429, 5xx...: the site turned our checker away; that says nothing about the page
         return unmeasured_page(url, r_refused(status))
     if status >= 400:
-        page["issues"].append(_issue("status", f"This page is missing (error {status})", "CRITICAL", _todo(
+        page["issues"].append(_issue("status", f"This page is missing (error {status})", "CRITICAL" if linked else "MINOR", _todo(
             f"A link to {this} on your website leads to an error. People who click it are stuck.", "Put the page back, or change the link.",
-            f"Please put {this} back or fix the links to it (HTTP {status}).")))
+            f"Please put {this} back or fix the links to it (HTTP {status}).") if linked else _todo(
+            f"Your list of pages for Google (sitemap) names {this}, but the page is gone.", "Put the page back, or take it off the list.",
+            f"Please put {this} back or take it out of our list of pages (sitemap.xml, HTTP {status}).")))
         page["not_measured"] = [_nm(cid, "the page is missing")
                                 for cid in CONTENT_IDS]
         return page
@@ -569,7 +664,9 @@ def check_page(url, resp, home):
         dest = final[:120] if off_site else (urlparse(final).path or "/")
         page["issues"].append(_issue("status", "This address sends people on to another one", "MINOR", _todo(
             f'{this} sends visitors on to "{quoted(dest, 80)}". That costs a little time.', "Change the link so that it goes straight there.",
-            f"Please update our links to {this} so that they go straight to the final address (redirect).")))
+            f"Please update our links to {this} so that they go straight to the final address (redirect).") if linked else _todo(
+            f'Your list of pages for Google (sitemap) names {this}, and that sends visitors on to "{quoted(dest, 80)}".', "Put the final address on the list instead.",
+            f"Please put the final address of {this} in our list of pages (sitemap.xml).")))
     else:
         page["passed"] += 1
     if off_site:
@@ -580,18 +677,33 @@ def check_page(url, resp, home):
     if ctype and "html" not in ctype:
         page["not_measured"] = [_nm(cid, f"it is a file, not a web page ({quoted(ctype.split(';')[0], 40)})") for cid in CONTENT_IDS]
         return page
-    soup = page_soup(resp)
-    if rd.is_bot_check(soup, resp.text):
+    if f1_net.packed(resp):
+        return unmeasured_page(url, R_PACKED)
+    try:
+        soup = page_soup(resp)
+    except TooManyTags:
+        return unmeasured_page(url, "the page is too big for our checker")
+    try:
+        return _check_html(url, resp, soup, home, page, this, linked)
+    finally:
+        let_go(soup)
+
+
+def _check_html(url, resp, soup, home, page, this, linked):
+    if rd.is_bot_check(soup, f1_net.text_of(resp)):
         return unmeasured_page(url, R_BOT_CHECK)
+    if rd.nothing_there(soup, f1_net.text_of(resp)):
+        return unmeasured_page(url, "there was nothing to read on it")
     if rd.says_not_found(soup):
         page["passed"] = 0
         page["issues"] = [_issue("status", "This page says it can't be found", "CRITICAL", _todo(
-            f'A link to {this} on your website opens a "page not found" page. People who click it are stuck.', "Put the page back, or change the link.",
+            (f'A link to {this} on your website opens a "page not found" page. People who click it are stuck.' if linked else
+             f'Your list of pages for Google (sitemap) names {this}, but it opens a "page not found" page.'), "Put the page back, or change the link.",
             f"Please put {this} back or fix the links to it."))]
         page["not_measured"] = [_nm(cid, "the page says it can't be found")
                                 for cid in CONTENT_IDS]
         return page
-    limited = rd.limits(soup, rd.PageText(soup.body or soup))
+    limited = rd.limits(soup, rd.page_text(soup))
     if limited:
         page["title"] = _clean(rd.page_title(soup))
         page["not_measured"] = [_nm(cid, plain_limit(limited)["reason"]) for cid in CONTENT_IDS]
@@ -627,7 +739,7 @@ def _timeout(req):
 def _get(req, url, cache, ua):
     if cache is not None and url in cache:
         return cache[url]
-    r = req.get(url, headers={"User-Agent": ua}, timeout=_timeout(req))
+    r = req.get(url, headers={"User-Agent": ua, **f1_net.PLAIN}, timeout=_timeout(req))
     if cache is not None:
         cache[url] = r
     return r
@@ -649,7 +761,7 @@ def fetch_page(req, url, cache, ua, rules, origin):
         r = cache[url]                       # fetched (redirects followed) while measuring the homepage
         final = r.url or url
         if getattr(r, "history", None) and _origin(final) == origin and \
-                not robots_allowed(rules, urlparse(final).path or "/"):
+                not robots_allowed(rules, shown_path(final)):
             return None, R_ROBOTS_FINAL, False
         return r, None, False
     silent = getattr(req, "silent", None) or {}
@@ -662,7 +774,7 @@ def fetch_page(req, url, cache, ua, rules, origin):
             if why:
                 return None, why, True
         try:
-            r = req.get(cur, headers={"User-Agent": ua}, timeout=_timeout(req), allow_redirects=False)
+            r = req.get(cur, headers={"User-Agent": ua, **f1_net.PLAIN}, timeout=_timeout(req), allow_redirects=False)
         except ValueError:
             # requests parses Location even when not following it; "http://[x/" raises here
             return None, R_BAD_REDIRECT, False
@@ -680,7 +792,10 @@ def fetch_page(req, url, cache, ua, rules, origin):
             return _Stopped(nxt, r.status_code, history), None, False   # not fetched
         if not robots_allowed(rules, p.path or "/"):
             return None, R_ROBOTS_FINAL, False
-        cur = urlunparse((p.scheme, p.netloc, p.path or "/", p.params, p.query, ""))
+        nxt = urlunparse((p.scheme, p.netloc, p.path or "/", p.params, p.query, ""))
+        if nxt == cur and not (getattr(r, "headers", None) or {}).get("Set-Cookie"):
+            return None, R_CIRCLE, False
+        cur = nxt
     return None, R_HOPS, False
 
 
@@ -703,17 +818,18 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
 
     home_url is the address the homepage was finally served from; home_resp its response."""
     st = state if state is not None else new_state()
-    soup = page_soup(home_resp)
+    soup = page_soup(home_resp, HOME_TAGS)
     md = _meta(soup, "description")
     home = {"title": _clean(rd.page_title(soup), 300),
             "description": _clean(md.get("content") if md else "", 400)}
     links = homepage_links(soup)
     base = base_address(soup, home_url)
+    md = None                                # one part keeps the whole page alive
+    let_go(soup)
     if base != home_url:                     # the homepage's relative links start somewhere else
         links = [(_join(base, h) or h, src) for h, src in links]
     origin = _origin(home_url)
 
-    # robots.txt: 2xx = its rules, 4xx = no rules, anything else = we don't fetch other pages
     robots_url = urljoin(home_url, "/robots.txt")
     rules, robots_text, robots_why = None, "", None
     why = None if (cache and robots_url in cache) else budget_reason(req)
@@ -721,18 +837,17 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
         robots_why = why
     else:
         try:
+            silent = (getattr(req, "silent", None) or {}).get(robots_url)
+            if silent:                       # it did not answer a moment ago: don't make it wait again
+                raise OSError(silent)
             rr = _get(req, robots_url, cache, ua)
-            if 200 <= rr.status_code < 300:
-                robots_text = rr.text
-                rules = parse_robots(robots_text)
-            elif 400 <= rr.status_code < 500:
-                rules = []
-            else:
-                robots_why = ("the file with your rules for robots gave an error, so we did not open other pages "
-                              f"(robots.txt, HTTP {rr.status_code})")
+            robots_text = f1_net.text_of(rr)
+            page = re.search(r"<\s*(!doctype html|html|head|body)\b", robots_text[:3000], re.I) is not None
+            rules, robots_why = robots_verdict(rr.status_code, robots_text, page)
+            robots_text = "" if page or rr.status_code != 200 else robots_text
         except Exception as e:     # noqa: BLE001 - every failure becomes "not measured"
             reason, budget = _classify(e)
-            robots_why = reason if budget else "we could not read your rules for robots, so we did not open other pages (robots.txt)"
+            robots_why = reason if budget else R_ROBOTS_SILENT
 
     # the sitemap: /sitemap.xml, or the first same-site Sitemap: line in robots.txt
     locs = []
@@ -756,7 +871,7 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
                 continue
             if r.status_code != 200:
                 continue
-            body = r.text[:2 * 1024 * 1024]
+            body = f1_net.text_of(r)
             if re.search(r"<sitemapindex", body, re.I):
                 child = [u for u in sitemap_locs(body) if _origin(u) == origin
                          and robots_allowed(rules, urlparse(u).path or "/")][:1]
@@ -764,13 +879,14 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
                     try:
                         cr = _get(req, child[0], cache, ua)
                         if cr.status_code == 200:
-                            locs = sitemap_locs(cr.text[:2 * 1024 * 1024])
+                            locs = sitemap_locs(f1_net.text_of(cr))
                     except Exception:  # noqa: BLE001
                         pass
             else:
                 locs = sitemap_locs(body)
 
     st["selected"] = choose_pages(home_url, links, locs, rules, max_pages)
+    linked = {page_key(u) for u in (_candidate(h, home_url, origin) for h, _src in links) if u}
     if robots_why:
         # without robots.txt we may not fetch; list what we would have checked
         st["note"] = robots_why
@@ -794,7 +910,7 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
                     stopped = why
                 st["pages"].append(unmeasured_page(u, why))
             else:
-                st["pages"].append(check_page(u, r, home))
+                st["pages"].append(check_page(u, r, home, linked=page_key(u) in linked))
         except Exception as e:     # noqa: BLE001 - every failure becomes "not measured"
             reason, budget = _classify(e)
             if budget:

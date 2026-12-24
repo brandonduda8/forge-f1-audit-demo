@@ -46,15 +46,17 @@ def _has_text(v):
 HIDDEN_STYLE = re.compile(r"(display\s*:\s*none|visibility\s*:\s*hidden|(?:left|top)\s*:\s*-\d{4,}px)", re.I)
 
 
+def _off(t):
+    return t.name == "noscript" or "hidden" in t.attrs or str(t.attrs.get("aria-hidden", "")).lower() == "true" \
+        or ("style" in t.attrs and bool(HIDDEN_STYLE.search(str(t.attrs["style"]))))
+
+
 def _hidden(tag):
     """Not shown to anyone, or hidden from screen readers: tracking pixels, noscript fallbacks, honeypots."""
-    for t in [tag] + list(tag.parents):
-        if getattr(t, "name", None) is None:
-            continue
-        if t.name == "noscript" or t.has_attr("hidden") or str(t.get("aria-hidden", "")).lower() == "true":
+    while tag is not None and tag.name is not None:
+        if tag.attrs and _off(tag) or tag.name == "noscript":
             return True
-        if HIDDEN_STYLE.search(t.get("style") or ""):
-            return True
+        tag = tag.parent
     return False
 
 
@@ -74,7 +76,7 @@ def alt_text(soup):
 
 def field_labels(soup):
     label_for = {l.get("for") for l in soup.find_all("label") if l.get("for")}
-    fields, unlabeled = 0, []
+    fields, unlabeled, gray = 0, [], 0
     for f in soup.find_all(["input", "select", "textarea"]):
         if f.name == "input" and (f.get("type") or "text").lower() in FIELD_SKIP_TYPES:
             continue
@@ -88,7 +90,8 @@ def field_labels(soup):
               or _has_text(f.get("title")))
         if not ok:
             unlabeled.append(f.get("name") or f.get("id") or f.get("placeholder") or f.name)
-    return {"n_fields": fields, "unlabeled": len(unlabeled), "examples": [str(x)[:40] for x in unlabeled[:3]]}
+            gray += _has_text(f.get("placeholder"))      # text inside the box: some screen readers read it, and it goes away
+    return {"n_fields": fields, "unlabeled": len(unlabeled), "placeholder": gray, "examples": [str(x)[:40] for x in unlabeled[:3]]}
 
 
 def heading_order(soup):
@@ -245,11 +248,11 @@ PROBE_TIMEOUT_S = 5
 def _probe(requests_mod, url):
     """(status, content type, content length) from one HEAD, or None if it failed."""
     try:
-        r = requests_mod.head(url, headers={"User-Agent": "Forge-F1-Audit/1.0"}, timeout=PROBE_TIMEOUT_S,
+        r = requests_mod.head(url, headers={"User-Agent": "Forge-F1-Audit/1.0", "Accept-Encoding": "gzip, deflate"}, timeout=PROBE_TIMEOUT_S,
                               allow_redirects=False)
     except Exception:
         return None
-    ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+    ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()[:80]
     cl = (r.headers.get("Content-Length") or "").strip()
     return r.status_code, ctype, (int(cl) if cl.isdigit() else None)
 
@@ -326,9 +329,17 @@ def landlord(host):
     return next((x for x in LANDLORDS if h == x or h.endswith("." + x)), None)
 
 
+# names a company sells addresses under, like a country does: joes.eu.com belongs to Joe, eu.com doesn't
+SOLD_UNDER = {"eu.com", "uk.com", "us.com", "de.com", "gb.com", "br.com", "cn.com", "co.com", "in.net", "gb.net", "uk.net", "us.org", "jpn.com", "za.com", "ru.com", "sa.com", "se.net"}
+
+
 def org_domain(domain):
     """The name the owner registered: www.shop.smith.co.uk -> smith.co.uk (a rough rule, no suffix list)."""
     parts = domain.split(".")
+    if ".".join(parts[-2:]) in SOLD_UNDER:
+        return ".".join(parts[-3:])
+    if len(parts) >= 4 and parts[-1] == "us" and parts[-3] in ("k12", "cc", "lib", "pvt", "tec"):
+        return ".".join(parts[-4:])                  # school.k12.il.us
     keep = 2
     if len(parts) >= 3 and len(parts[-1]) == 2 and (parts[-2] in SECOND_LEVEL or parts[-2] in SECOND_LEVEL_MORE.get(parts[-1], ())
                                                     or (parts[-1] == "us" and len(parts[-2]) == 2)):
@@ -352,8 +363,10 @@ def spf(domain, deadline):
             return None
         found = [r for r in recs if re.match(r"v=spf1(\s|$)", r.strip(), re.I)]
         if found:
-            pol = [w for w in found[0].lower().split() if re.fullmatch(r"[+?~-]?all", w)]
-            return {"domain": name, "count": len(found), "all": pol[-1] if pol else None}
+            words = found[0].lower()[:4000].split()
+            pol = [w for w in words if re.fullmatch(r"[+?~-]?all", w)]
+            return {"domain": name, "count": len(found), "all": pol[-1] if pol else None,
+                    "redirect": any(w.startswith("redirect=") for w in words)}
     return {"domain": domain, "count": 0, "all": None}
 
 
@@ -367,10 +380,10 @@ def dmarc(domain, deadline):
             return None
         found = [r for r in recs if r.replace(" ", "").lower().startswith("v=dmarc1")]
         if found:
-            m = re.search(r"(?:^|;)\s*p\s*=\s*(\w+)", found[0], re.I)
+            m = re.search(r"(?:^|;)\s*p\s*=\s*(\w{1,20})", found[0][:4000], re.I)
             pol = m.group(1).lower() if m else None
             if i > 0:                                # a parent's policy covers subdomains through sp=, if set
-                sp = re.search(r"(?:^|;)\s*sp\s*=\s*(\w+)", found[0], re.I)
+                sp = re.search(r"(?:^|;)\s*sp\s*=\s*(\w{1,20})", found[0][:4000], re.I)
                 pol = sp.group(1).lower() if sp else pol
             return {"domain": name[len("_dmarc."):], "count": len(found), "policy": pol}
     return {"domain": domain, "count": 0, "policy": None}
@@ -409,7 +422,7 @@ def add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
 def _add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
     a = alt_text(soup)
     put("7.1", a if a["n_images"] else None, "the pictures in the homepage's code (alt attribute; an empty one marks decoration)",
-        "" if a["n_images"] else "no pictures on your homepage")
+        "" if a["n_images"] else "no pictures in your homepage's code")
     lb = field_labels(soup)
     put("7.2", lb if lb["n_fields"] else None,
         "the form boxes in the homepage's code (label, aria-label, aria-labelledby or title)",

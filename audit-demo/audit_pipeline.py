@@ -40,6 +40,15 @@ def split_todo(fix):
     return steps, (ask.strip().strip('"') if mark else "")
 
 
+# Some checks look for words. A "no" there only means that we didn't spot any of the words we know, which is no fact
+# about the business: it is shown as a suggestion, costs nothing, and says so. A "yes" is a fact and counts.
+SUGGESTION_WORD = "Suggestion"
+SUGGESTION_LINE = "These cost you nothing in your grade. We look for the usual words and can miss yours. So look for yourself first."
+LOOK_FIRST = "Look for it on your website first. If it is there, skip this one."
+NO_COST = " It may still be there in other words. So this costs you nothing in your grade."
+R_FULL_LOOKS = "the free check reads only your homepage, and this may be on another page. The full report looks on more of your pages"
+
+
 def _you(t): return f"You can do this yourself. About {t}."
 def _web(t): return f"A job for your web person. About {t}."
 def _host(t): return f"A job for your website host. About {t}."
@@ -72,7 +81,7 @@ FIXES = {
  "2.1": ("CRITICAL", "Your website isn't set up for phones", _web("30 minutes"),
          _todo("Look in your site builder for a mobile or responsive setting and turn it on. If there is none, it is a small change to the page's code.",
                "Please make our pages fit phone screens (viewport tag: width=device-width, initial-scale=1).")),
- "2.4": ("MAJOR", "People can't tap your number to call", _you("15 minutes"),
+ "2.4": ("MAJOR", "Your phone number isn't a call link", _you("15 minutes"),
          _todo("In your site editor, select your phone number and add a link to it. Pick phone as the kind of link and type your number. "
                "Then test it on your own phone.",
                "Please make our phone number start a call when people tap it, on every page (a tel: link).")),
@@ -109,26 +118,26 @@ FIXES = {
                "on your phone without scrolling.",
                "Please put our phone number at the top of every page, as text people can tap to call (a tel: link).")),
  "4.2": ("CRITICAL", "No contact form found", _you("1 hour"), ""),                        # the text is FORM_FIX_ANY, set below
- "4.3": ("MAJOR", "Some pages don't say what to do next", _you("1 hour"),
+ "4.3": ("MINOR", "We didn't spot a clear next step on some pages", _you("1 hour"),
          _todo("Go through your main pages. End each one with one clear button, such as Call us, Contact us, Book or Visit us.",
                "Please add a clear button to every main page, such as Call us, Contact us, Book or Visit us (call to action).")),
  "4.4": ("MAJOR", "No clear way to get in touch", _you("1 hour"),
          _todo("Add the word Contact to your menu. Let it lead to a page with your phone number, your email address or a form. Then try it yourself.",
                "Please add a Contact link to our menu that leads to a page with our phone number, email address and a short form.")),
- "4.5": ("MINOR", "You don't say how fast you answer", _you("10 minutes"),
-         _todo("Add one line near your phone number that says how fast you call back or come out. Only promise what you can keep.",
+ "4.5": ("MINOR", "We didn't spot how fast you answer", _you("10 minutes"),
+         _todo(f"{LOOK_FIRST} If not, add one line near your phone number that says how fast you call back or come out. Only promise what you can keep.",
                "Please add a line near our phone number that says how fast we answer. We will send you the exact words.")),
- "4.6": ("MINOR", "Hours or service area not listed", _you("15 minutes"),
-         _todo("Write your opening hours on your website, and where you are or which area you serve. Use text, not a picture.",
+ "4.6": ("MINOR", "We didn't spot your hours or service area", _you("15 minutes"),
+         _todo(f"{LOOK_FIRST} If not, write your opening hours on your website, and where you are or which area you serve. Use text, not a picture.",
                "Please add our opening hours and our address or service area to the website, as text. We will send you the details.")),
- "5.2": ("MINOR", "No customer reviews found on your website", _you("30 minutes"),
-         _todo("Pick two or three real reviews from customers. Put them on your homepage with a first name, or link to your Google reviews.",
+ "5.2": ("MINOR", "We didn't spot customer reviews on your website", _you("30 minutes"),
+         _todo(f"{LOOK_FIRST} If not, pick two or three real reviews from customers. Put them on your homepage with a first name, or link to your Google reviews.",
                "Please add these customer reviews to our homepage, with a link to our Google reviews.")),
- "6.1": ("MINOR", "Your website doesn't say who runs the business", _you("30 minutes"),
-         _todo("Write three or four sentences about who you are and how you started. Add your real name and a real photo.",
+ "6.1": ("MINOR", "We didn't spot who runs the business", _you("30 minutes"),
+         _todo(f"{LOOK_FIRST} If not, write three or four sentences about who you are and how you started. Add your real name and a real photo.",
                "Please add a short About section with our name, our story and a real photo. We will send you both.")),
- "6.2": ("MAJOR", "No license or insurance mentioned", _you("10 minutes"),
-         _todo("If it is true, say that you are insured. Add your license number if your trade has one. The bottom of every page is a good place.",
+ "6.2": ("MINOR", "We didn't spot a license or insurance", _you("10 minutes"),
+         _todo(f"{LOOK_FIRST} If not, and if it is true, say that you are insured. Add your license number if your trade has one. The bottom of every page is a good place.",
                "Please add our license number and the words about our insurance to the bottom of every page. We will send you both.")),
  "6.3": ("MINOR", "Your website uses stock photos", _you("1 hour"),
          _todo("Take a few photos of your people, your place and your work. A phone camera is fine. Put them where the stock photos are now.",
@@ -136,8 +145,8 @@ FIXES = {
  "6.4": ("MINOR", "No link to your social pages", _you("15 minutes"),
          _todo("If you keep a Facebook, Instagram or other page up to date, link to it from the bottom of your homepage. If you don't, skip this one.",
                "Please add links to our social pages at the bottom of our website. We will send you the addresses.")),
- "6.5": ("MINOR", "No guarantee or warranty mentioned", _you("10 minutes"),
-         _todo("If you stand behind your work with a guarantee or warranty, say so in one clear line. Only write what is true. If you have none, skip this one.",
+ "6.5": ("MINOR", "We didn't spot a guarantee or warranty", _you("10 minutes"),
+         _todo(f"{LOOK_FIRST} If you stand behind your work with a guarantee or warranty, say so in one clear line. Only write what is true.",
                "Please add one line about our warranty to the homepage. We will send you the exact words.")),
  "6.6": ("MAJOR", "Some links or pictures are broken", _web("1 hour"),
          _todo("Open the address named above to see it for yourself. Then point the link at the right page, or take the link away. Put back any missing picture.",
@@ -184,6 +193,14 @@ FIXES = {
  "8.7": ("MINOR", "Your email isn't signed as yours (DKIM)", _you("15 minutes"),
          _todo("Look for email signing in the settings of your email provider and turn it on. Add the line it gives you to your domain settings.",
                "Please turn on signing for our email and add the key to our domain settings (DKIM).")),
+}
+
+# 8.2: what each of the four settings does, one sentence each
+HEADER_DOES = {
+    "content-security-policy": "One of them limits which programs may run on your pages (content-security-policy).",
+    "x-content-type-options": "One keeps browsers from treating a file as something it isn't (x-content-type-options).",
+    "x-frame-options": "One stops other websites from showing yours inside their own page (x-frame-options).",
+    "referrer-policy": "One keeps other websites from seeing which of your pages a visitor came from (referrer-policy).",
 }
 
 # the text for one score of a check, where half marks are a different (and smaller) problem
@@ -275,11 +292,11 @@ NOT_MEASURED = [
 # for a check that had no answer this time: (what we look at, how to look yourself)
 LOOK = {
     "1.1": ("We time how long your website takes to start answering.", "To check it yourself, open your homepage on your phone and count the seconds."),
-    "1.5": ("We add up everything your homepage loads.", PAGESPEED),
+    "1.5": ("We add up the files that your homepage's code asks for.", PAGESPEED),
     "1.6": ("We look for homepage pictures over 500 KB.", "To check it yourself, open your picture library and sort it by size."),
     "1.7": ("We count the files your homepage waits for.", PAGESPEED),
     "2.1": ("We look for the setting that makes a page fit phones.", THUMB + ". If the words are tiny, it is not set up."),
-    "2.4": ("We look for a phone number people can tap to call.", THUMB + " and tap your number."),
+    "2.4": ("We look for a call link, so that people can tap your number.", THUMB + " and tap your number."),
     "3.1": ("We read the title of your homepage.", "To check it yourself, look at the words in the browser tab."),
     "3.2": ("We read the short text your homepage gives to Google.", "To check it yourself, search for your business name and read the text under your link."),
     "3.3": ("We look for one main headline on your homepage.", "To check it yourself, see if the first big words say what you do and where."),
@@ -288,7 +305,7 @@ LOOK = {
     "3.7": ("We check that your website opens over a secure connection and that its certificate is valid.",
             "To check it yourself, open your website and click the icon next to the address."),
     "3.8": ("We look for a list of your pages for Google (sitemap).", "To check it yourself, add /sitemap.xml to your website address and see if a list opens."),
-    "4.1": ("We look for your phone number at the top of the homepage.", THUMB + " and see if your number shows without scrolling."),
+    "4.1": ("We look for your phone number near the top of the homepage.", THUMB + " and see if your number shows without scrolling."),
     "4.2": ("We look for a form that people can use to reach you.", "To check it yourself, send yourself a message from your website."),
     "4.3": ("We look for a clear next step on your main pages.", "To check it yourself, open each page and look for a button that says what to do."),
     "4.4": ("We follow your contact link to see if people can reach you there.", "To check it yourself, click your contact link."),
@@ -367,7 +384,16 @@ HomeGoodsStore JewelryStore LiquorStore MensClothingStore MobilePhoneStore Movie
 MusicStore OfficeEquipmentStore OutletStore PawnShop PetStore ShoeStore SportingGoodsStore
 TireShop ToyStore WholesaleStore TelevisionStation TouristInformationCenter TravelAgency
 VeterinaryCare Pharmacy MedicalOrganization PlaceOfWorship Church School Preschool Museum EventVenue
-OnlineStore OnlineBusiness PetGroomer HousekeepingService MedicalSpa CateringBusiness
+OnlineStore OnlineBusiness PetGroomer HousekeepingService MedicalSpa CateringBusiness ParkingFacility
+CatholicChurch BuddhistTemple HinduTemple Mosque Synagogue
+EducationalOrganization CollegeOrUniversity ElementarySchool HighSchool MiddleSchool NGO
+""".split()}
+# other types a page's data often has: only names from these two lists are ever repeated in a report
+OTHER_TYPES = {t.lower() for t in """
+WebSite WebPage Organization Corporation Person Product ProductGroup Service Offer Event Article NewsArticle BlogPosting Blog
+BreadcrumbList FAQPage AboutPage ContactPage CollectionPage ItemPage ProfilePage ItemList SiteNavigationElement WPHeader WPFooter
+WPSideBar VideoObject Menu MenuItem Recipe Course JobPosting Brand Thing CreativeWork SearchResultsPage QAPage Question HowTo
+Table SoftwareApplication Book Movie MusicGroup PerformingGroup SportsTeam Place Residence Apartment House RealEstateListing
 """.split()}
 
 
@@ -375,6 +401,17 @@ def is_local_business_type(t):
     """True when a JSON-LD @type (str, or "A/B" joined list) is LocalBusiness or a subtype."""
     parts = [x.strip().rsplit("/", 1)[-1].rsplit(":", 1)[-1] for x in str(t).split("/")]
     return any(x.lower() in LOCAL_BUSINESS_TYPES for x in parts if x)
+
+
+def known_types(types):
+    """The types we know, as schema.org spells them. Anyone can write anything into a type, so nothing else is repeated."""
+    out = []
+    for t in types or []:
+        for x in str(t).split("/"):
+            x = x.strip().rsplit(":", 1)[-1]
+            if x.lower() in LOCAL_BUSINESS_TYPES | OTHER_TYPES and x not in out:
+                out.append(x)
+    return out
 
 
 def fix_for(cid, sc):
@@ -395,10 +432,12 @@ def advice(cid, d):
 # ---------------------------------------------------------------- what each kind of business needs
 
 KIND_NAMES = {"home": "a home or trade service", "restaurant": "a food business", "shop": "a shop", "salon": "a salon or spa",
-              "health": "a health practice", "professional": "a professional service", "other": "this kind of business"}
+              "health": "a health practice", "professional": "a professional service", "church": "a place of worship",
+              "school": "a school", "other": "this kind of business"}
 # checks that only make sense for some trades. For any other business a "no" is not a fault: the
 # check is left out of the grade, and a "yes" still counts for the site.
-NEEDED_BY = {"4.5": {"home"}, "6.2": {"home"}, "6.5": {"home"}}
+NEEDED_BY = {"4.5": {"home"}, "6.2": {"home"}, "6.5": {"home"},
+             "5.2": {"home", "restaurant", "shop", "salon", "health", "professional", "other", "unknown"}}      # nobody reviews a church
 FORM_NEEDED = {"home", "professional", "health", "unknown", "other"}
 HOURS_AND_PLACE = {"home", "restaurant", "shop", "salon", "health"}
 
@@ -476,10 +515,21 @@ def _where(f):
 # What was seen is one or more full sentences. For a check without an answer it may also be just the reason
 # ("the page is not in English"), which not_checked() turns into sentences.
 
+def _unspotted(f, said, title, **more):
+    """We looked for words and didn't find any we know. In the free check, the full report still looks elsewhere."""
+    if f.get("later"):
+        return None, R_FULL_LOOKS
+    return None, said + NO_COST, {"suggest": True, "title": title, **more}
+
+
 def _s_ttfb(v, f, kind, ev):
+    if v >= 600 and ev.get("mode") == "light":
+        return None, f"it took {v/1000:.2f} seconds this one time. That can be a busy moment, so the full report times it again"
     how = "We timed it once" if f.get("tries", 1) == 1 else f"This is the best of {f['tries']} tries"
     score = 1 if v < 600 else (0 if v >= 1500 else 0.5)
-    return score, (f"Your website took {v/1000:.2f} seconds to start answering." + (" Under 0.6 seconds is good." if score < 1 else "")
+    hops, sent_on = f.get("hops") or 0, f.get("hop_ms") or 0
+    way = f" That includes being sent on {_s(hops, 'time')} from one address to the next." if hops and (score < 1 or sent_on >= 300) else ""
+    return score, (f"Your website took {v/1000:.2f} seconds to start answering.{way}" + (" Under 0.6 seconds is good." if score < 1 else "")
                    + f" {how}, from one server of ours. Visitors in other places can see a different time.")
 
 
@@ -492,7 +542,7 @@ def _s_weight(v, f, kind, ev):
     said += f" It uses {_s(n, 'file')} in all."
     if f.get("unknown") or f.get("late_unknown"):
         said += f" We could not see the size of {_s(unknown, 'file')}" + (f", because {plain_cause(f['why'])}." if f.get("why") else ".")
-    about = " We don't count fonts and background pictures."
+    about = " We don't count fonts, background pictures, or what programs on the page load by themselves."
     if total >= 4 * 1024 * 1024:
         return 0, said + " Under 2 MB is good." + about
     if total >= 2 * 1024 * 1024 or total + late >= 8 * 1024 * 1024:
@@ -503,7 +553,7 @@ def _s_weight(v, f, kind, ev):
 def _s_images(v, f, kind, ev):
     big, n, unknown = v.get("images_over_500k") or [], v.get("n_images", 0), f.get("unknown", 0)
     if n == 0:
-        return None, "no pictures on your homepage that we could weigh"
+        return None, "no pictures in your homepage's code. We can't see background pictures"
     if big:
         top = max(big, key=lambda i: i.get("bytes") or 0)
         extra = {"severity": "MAJOR"} if sum(i.get("bytes") or 0 for i in big) >= 3 * 1024 * 1024 else {}
@@ -536,13 +586,17 @@ def _s_viewport(v, f, kind, ev):
 
 def _s_tel(v, f, kind, ev):
     if v:
-        return 1, f"We found {_s(len(v), 'phone number')} on your homepage that people can tap to call."
+        return 1, f"We found {_s(len(v), 'call link')} on your homepage."
+    if f.get("hidden"):
+        return None, "the only call link is in a part of your homepage that is hidden at first, for example a menu that opens on phones"
     if f.get("phones"):
-        return 0, f"Your homepage shows {site_text(f['phones'][0], 30)}, but tapping it doesn't start a call." + \
+        return 0, f"Your homepage shows {site_text(f['phones'][0], 30)}, but it isn't a call link. Some phones make plain numbers work by themselves. Others don't." + \
             (" The link behind it has no number in it." if f.get("dead") else "")
     if f.get("dead"):
         return 0, "Your homepage has a call button with no number behind it."
-    return 0, "We found no phone number in the words of your homepage, and nothing people can tap to call.", \
+    if f.get("maybe"):
+        return None, "your homepage may show a phone number, but it is written in a way our checker doesn't know"
+    return 0, "We found no phone number in the words of your homepage, and no call link.", \
         {"severity": "MINOR", "title": "No phone number to tap on your homepage", "fix": _todo(
             "If you take calls, put your phone number on the homepage. In your site editor, add a link to it and pick phone as the kind of link.",
             "Please add our phone number to the homepage as text that starts a call when people tap it (a tel: link).")}
@@ -584,13 +638,13 @@ def _s_h1(v, f, kind, ev):
 
 
 def _s_schema(v, f, kind, ev):
-    types = v or []
-    local = [t for t in types if is_local_business_type(t)]
-    def names(ts): return ", ".join(site_text(t, 40) for t in ts)
+    known = known_types(v)
+    local = [t for t in known if is_local_business_type(t)]
     if local:
-        return 1, f"The page's code tells Google what kind of business you are ({names(local[:3])})."
-    if types:
-        return 0.5, f"The page's code has some data for Google ({names(types[:4])}). None of it says that you are a local business."
+        return 1, f"The page's code tells Google what kind of business you are ({', '.join(local[:3])}). We only looked at the kind, not at whether the other details are right."
+    if v:
+        what = f"some data for Google ({', '.join(known[:4])})" if known else "some data for Google, of a kind we don't know"
+        return 0.5, f"The page's code has {what}. None of it says that you are a local business."
     if f.get("unreadable"):
         return 0, "The page's code has data for Google, but a typing mistake in it makes it unreadable."
     return 0, "We found no business details for Google in the page's code."
@@ -611,11 +665,18 @@ def _s_https(v, f, kind, ev):
             "wrong name": "Your website's security certificate was made for another address. Browsers warn people who open your secure address.",
             "unverified": "We could not confirm your website's security certificate. Some browsers may warn people who open your secure address."}
     if err in cert:
-        return 0, cert[err], {"severity": "MAJOR" if err == "unverified" else "CRITICAL", "title": "Your website's security certificate has a problem",
-                              "effort": _host("15 minutes"),
-                              "impact": "A browser can show a full-page warning instead of your website. Many people turn back there.",
-                              "fix": _todo("Call or write to your website host today. Ask them to renew or reinstall the certificate for your exact address.",
-                                           "Please renew or reinstall the security certificate for our website (SSL certificate, for the name with and without www).")}
+        title, warned, fix = {
+            "expired": ("Your security certificate has expired", "People who open your secure address see a full-page warning instead of your website. Many turn back there.",
+                        _todo("Call or write to your website host today. Ask them to renew the certificate and to make it renew by itself from now on.",
+                              "Our security certificate has expired. Please renew it today and turn on automatic renewal (SSL certificate).")),
+            "wrong name": ("Your security certificate is for another address", "People who open your secure address see a full-page warning instead of your website. Many turn back there.",
+                           _todo("Call or write to your website host today. Ask them for a certificate for your exact address, with and without www.",
+                                 "Our security certificate is made for another address. Please install one for our own name, with and without www (SSL certificate).")),
+            "unverified": ("Your security certificate could not be confirmed", "Some browsers and apps may show a warning instead of your website. Others may open it.",
+                           _todo("Open your secure address on two or three phones and computers. If one of them warns you, ask your website host to reinstall the certificate.",
+                                 "Some programs can't confirm our security certificate. Please reinstall it together with the certificates it depends on (SSL certificate chain).")),
+        }[err]
+        return 0, cert[err], {"severity": "MAJOR" if err == "unverified" else "CRITICAL", "title": title, "effort": _host("15 minutes"), "impact": warned, "fix": fix}
     if f.get("https_works"):
         return 0.5, "Your website has a secure address, and it works. But people who use the old address are not sent on to it (http to https).", \
             {"severity": "MINOR", "title": "Your old address doesn't lead to the secure one (https)", "effort": _host("15 minutes"),
@@ -642,22 +703,30 @@ def _s_found(v, f, kind, ev):
         return 1, "We found a list of your pages for Google (sitemap)" + (f" at {_short(f['found'])}" if f.get("found") else "") + "."
     if named:
         return 1, f"Your website names a list of your pages for Google (sitemap) at {_short(named[0])}. We did not open it."
+    if f.get("robots_why"):
+        return None, f"{f['robots_why']}. Google may stay away from a website for as long as that file gives an error"
     if f.get("skipped"):
         return None, plain_cause("your robots.txt asks robots to stay out")
     if s is None or (isinstance(s, int) and s not in (404, 410) and s >= 400):
         return None, "the usual address did not open (sitemap.xml)"
     if r is None or (isinstance(r, int) and r not in (404, 410) and r >= 400):
-        return None, "the usual address has none, and we could not read the file that may name another (robots.txt)"
+        return None, "the usual address has none, and we were not allowed to read the file that may name another (robots.txt)"
+    if f.get("light"):
+        return None, "the free check looks at one usual address only, and there was no list there. The full report looks at more"
     return 0.5, "We found no list of your pages for Google at the usual addresses (sitemap)."
 
 
 def _s_phone_top(v, f, kind, ev):
     num = site_text((v.get("sample") or [""])[0], 30)
     if v["phone_in_header_or_hero"]:
-        return 1, f"Your phone number is at the top of your homepage: {num}" if num else "There is a call button at the top of your homepage."
+        return 1, f"Your phone number is near the top of your homepage: {num}" if num else "There is a call button near the top of your homepage."
     if f.get("elsewhere"):
-        return 0.5, (f"Your homepage shows {num or 'a phone number'}, but not at the top of the page."), \
-            {"title": "Your phone number isn't at the top of the page", "severity": "MAJOR" if kind == "home" else "MINOR"}
+        return 0.5, (f"Your homepage shows {num or 'a call link'}, but further down. We go by the order of the page's code, so look at it on your phone to be sure."), \
+            {"title": "Your phone number isn't near the top of the page", "severity": "MAJOR" if kind == "home" else "MINOR"}
+    if f.get("hidden"):
+        return None, "the only call link is in a part of your homepage that is hidden at first, for example a menu that opens on phones"
+    if f.get("maybe"):
+        return None, "your homepage may show a phone number, but it is written in a way our checker doesn't know"
     said = "We found no phone number in the words of your homepage. We can't read one that is inside a picture."
     if f.get("other_ways"):
         return 0, said, \
@@ -683,15 +752,18 @@ def _s_form(v, f, kind, ev):
         return 1, f"There is a form on {_short(f['elsewhere'])}, one click from your homepage."
     c = f.get("contact") or {}
     only = {"signup": "a sign-up box that only takes an email address", "search": "a search box", "login": "a login box",
-            "empty": "an empty form with no boxes to fill in", "shop": "shop buttons", "other": "a form that doesn't ask how to reach the visitor"}
+            "empty": "an empty form with no boxes to fill in", "shop": "shop buttons", "other": "a form that doesn't ask how to reach the visitor",
+            "comment": "a box for comments", "review": "a box for reviews", "job": "a form for job applications", "unclear": "a form whose code doesn't say what it asks for"}
     seen = [only[k] for k in dict.fromkeys(f["kinds"]) if k in only]
     seen = f" We only saw {seen[0]}." if seen else ""
     if f.get("frame"):
         return None, "Your homepage shows a frame from another website that may hold a form, and we can't look inside it."
+    if f.get("drawn") or c.get("drawn"):
+        return None, "Your website has a place where a program may put a form, or a form whose code doesn't say what it asks for. We can't tell if people can reach you with it."
     if kind not in FORM_NEEDED:
         return None, f"We found no contact form. That is normal for {KIND_NAMES.get(kind, 'this kind of business')}, so it isn't counted."
     if c.get("state") == "unread":
-        return None, "There is no form on your homepage. Your contact page may have one, but this check didn't open it."
+        return None, "There is no form on your homepage. Another page may have one, but this check didn't open your other pages."
     if c.get("state") == "unsure" or c.get("limited") or c.get("frame"):
         why = c.get("why") or (c.get("limited") or {}).get("reason") or "it shows a frame from another website"
         return None, f"There is no form on your homepage, and your contact page could not be checked. The reason: {plain_cause(why)}."
@@ -719,7 +791,7 @@ def _s_cta(v, f, kind, ev):
         return 1, said
     if n == len(pages) and bad:
         said += f" This page doesn't: {_short(bad[0], 50)}"
-    return (0.5, said, {"severity": "MINOR"}) if ratio > 0 else (0, said)
+    return _unspotted(f, said, "We didn't spot a clear next step on " + ("some of your pages" if ratio > 0 else "your other pages" if n > 1 else "your other page"))
 
 
 def _s_path(v, f, kind, ev):
@@ -754,11 +826,14 @@ def _s_path(v, f, kind, ev):
             {"title": "Your contact page gives no way to reach you", "fix": _todo(
                 "Open your contact page and add your phone number, your email address or a short form. Then try it yourself.",
                 "Please add our phone number, email address and a short form to our contact page.")}
-    return 0, "We found no contact link, form, phone number or email address on your homepage.", {"title": "No way to get in touch on your homepage"}
+    if f.get("more"):                                # the way there may have a name we don't know
+        return _unspotted(f, "We didn't spot a contact link, form, phone number or email address on your homepage.", "We didn't spot a way to get in touch on your homepage")
+    return 0, "We found no contact link, form, phone number or email address on your homepage, and no other pages.", {"title": "No way to get in touch on your homepage"}
 
 
 def _s_response(v, f, kind, ev):
-    return (1, "Your website says how fast you answer or come out.") if v else (0, f"We found nothing about how fast you answer {_where(f)}.")
+    return (1, "Your website says how fast you answer or come out.") if v else \
+        _unspotted(f, f"We didn't spot anything about how fast you answer {_where(f)}.", "We didn't spot how fast you answer")
 
 
 def _s_hours(v, f, kind, ev):
@@ -769,33 +844,36 @@ def _s_hours(v, f, kind, ev):
         place, what = a, "service area"
     else:
         place, what = a or addr, "address"
-    said = f"Opening hours: {'found' if h else 'not found'}. {what.capitalize()}: {'found' if place else 'not found'}. We looked {_where(f)}."
+    said = f"Opening hours: {'found' if h else 'not spotted'}. {what.capitalize()}: {'found' if place else 'not spotted'}. We looked {_where(f)}."
     if not h and f.get("hours_link") and (place or kind not in HOURS_AND_PLACE):
         return None, "Your homepage links to a page about your hours, and this check could not confirm them."
     if kind is not None and kind not in HOURS_AND_PLACE:
-        return (1, said) if h or place else (0.5, said, {"title": "Hours or location not listed", "fix": _todo(
-            "Say when people can reach you, and where you are or which area you cover. Use text, not a picture.",
-            "Please add our hours and our location to the website, as text. We will send you the details.")})
+        return (1, said) if h or place else _unspotted(f, said, "We didn't spot your hours or location", fix=_todo(
+            f"{LOOK_FIRST} If not, say when people can reach you, and where you are or which area you cover. Use text, not a picture.",
+            "Please add our hours and our location to the website, as text. We will send you the details."))
     if h and place:
         return 1, said
     if kind == "home":
-        fix = _todo("Write your opening hours and the towns you serve on your website. Use text, not a picture.",
+        fix = _todo(f"{LOOK_FIRST} If not, write your opening hours and the towns you serve on your website. Use text, not a picture.",
                     "Please add our opening hours and the towns we serve to the website, as text. We will send you both.")
     else:
-        fix = _todo("Write your opening hours and your address on your website. Use text, not a picture.",
+        fix = _todo(f"{LOOK_FIRST} If not, write your opening hours and your address on your website. Use text, not a picture.",
                     "Please add our opening hours and our address to the website, as text. We will send you both.")
-    extra = {"fix": fix, "title": "Opening hours not listed" if place else f"{what.capitalize()} not listed" if h else f"Hours and {what} not listed"} if kind else {}
+    title = "We didn't spot your " + ("opening hours" if place else what if h else f"hours or {what}")
+    extra = {"fix": fix} if kind else {}
     if kind and kind != "home":
         extra["impact"] = "People want to know when you are open and where to find you before they set out."
-    return (0.5 if h or place else 0), said + " We can't read hours inside a picture." * (not h), extra
+    return _unspotted(f, said + " We can't read hours inside a picture." * (not h), title, **extra)
 
 
 def _s_reviews(v, f, kind, ev):
-    return (1, "Your website shows customer reviews or links to them.") if v else (0, f"We found no customer reviews {_where(f)}.")
+    return (1, "Your website shows customer reviews or links to them.") if v else \
+        _unspotted(f, f"We didn't spot customer reviews {_where(f)}.", "We didn't spot customer reviews on your website")
 
 
 def _s_about(v, f, kind, ev):
-    return (1, "Your website says who is behind the business.") if v else (0, f"We found nothing about who runs the business {_where(f)}.")
+    return (1, "Your website says who is behind the business.") if v else \
+        _unspotted(f, f"We didn't spot who runs the business {_where(f)}.", "We didn't spot who runs the business")
 
 
 def _s_license(v, f, kind, ev):
@@ -803,8 +881,10 @@ def _s_license(v, f, kind, ev):
         return 1, "Your website mentions a license, insurance or bonding."
     if f.get("denied"):
         return 0, f"The only words about a license or insurance {_where(f)} say that you don't have one.", \
-            {"title": "Your website says you aren't licensed or insured"}
-    return 0, f"We found no words about a license or insurance {_where(f)}."
+            {"severity": "MAJOR", "title": "Your website says you aren't licensed or insured", "fix": _todo(
+                "Find that sentence on your website. If it is out of date, change it. If it is true, you were right to say so.",
+                "Our website says that we aren't licensed or insured. Please change that sentence. We will send you the new words.")}
+    return _unspotted(f, f"We didn't spot words about a license or insurance {_where(f)}.", "We didn't spot a license or insurance")
 
 
 def _s_stock(v, f, kind, ev):
@@ -822,7 +902,8 @@ def _s_social(v, f, kind, ev):
 
 
 def _s_guarantee(v, f, kind, ev):
-    return (1, "Your website mentions a guarantee or warranty.") if v else (0, f"We found no guarantee or warranty {_where(f)}.")
+    return (1, "Your website mentions a guarantee or warranty.") if v else \
+        _unspotted(f, f"We didn't spot a guarantee or warranty {_where(f)}.", "We didn't spot a guarantee or warranty")
 
 
 def _s_links(v, f, kind, ev):
@@ -856,17 +937,32 @@ def _s_links(v, f, kind, ev):
         return 0, did, {**({} if own else {"severity": "MINOR"}), "fix": _todo(
             "Try it yourself first: click through your homepage. Then point the link at the right page, or take the link away. Put back any missing picture.",
             f"Please fix or remove the broken links and missing files on our homepage, for example {name} (404 errors).")}
+    mine = [u for u in unsure if u.get("own", True)]
+    others = [u for u in unsure if not u.get("own", True)]
+    shut = [u for u in mine if u.get("robots") or "robots.txt" in str(u["why"])]
     if f and not v["checked"] and not outside:
         return None, ("None of the links could be checked. The reason: " + plain_cause(unsure[0]["why"]) + ".") if unsure else "no links to check on your homepage"
-    down = [u for u in unsure if u["down"]]
+    down = [u for u in mine if u["down"]]
     if down:
         return None, (f"{did} None of these is broken. But {_s(len(down), 'other link')} did not answer properly when we tried, "
                       f"for example {_short(down[0]['url'], home=home)}. The reason: {plain_cause(down[0]['why'])}. Open {'it' if len(down) == 1 else 'them'} yourself to be sure.")
-    # a page that asks for a login is there; one we never got to ask about may not be
-    unasked = [u for u in unsure if not u.get("there")]
-    if unasked and len(unasked) > 0.2 * (picked + f.get("outside", 0)):
+    # a page that asks for a login is there; one we never got to ask about may not be. Pages that the owner keeps
+    # robots out of (a cart, a filtered list) are their own choice, unless that is half of the website.
+    unasked = [u for u in mine if not u.get("there") and u not in shut]
+    if unasked and len(unasked) > 0.2 * picked:
         return None, f"{did} None of these is broken. But {_s(len(unasked), 'link')} could not be checked. The reason: {plain_cause(unasked[0]['why'])}."
-    return 1, f"{did} None is broken." + (f" {_s(len(unsure), 'link')} could not be checked. The reason: {plain_cause(unsure[0]['why'])}." if unsure else "")
+    if shut and len(shut) >= 0.5 * max(picked, 1):
+        return None, f"{did} None of these is broken. But {_s(len(shut), 'link')} could not be checked. The reason: {plain_cause(shut[0]['why'])}."
+    said = f"{did} None is broken."
+    if shut:
+        said += f" We left out {_s(len(shut), 'link')} to pages that you ask robots to stay out of (robots.txt)."
+    rest = [u for u in mine if u not in shut]
+    if rest:
+        said += f" {_s(len(rest), 'link')} to your own pages could not be checked. The reason: {plain_cause(rest[0]['why'])}."
+    if others:
+        said += (f" {_s(len(others), 'link')} to {'another website' if len(others) == 1 else 'other websites'} could not be checked, for example "
+                 f"{_short(others[0]['url'], 40, home=home)}. The reason: {plain_cause(others[0]['why'])}.")
+    return 1, said
 
 
 SCORERS = {"1.1": _s_ttfb, "1.5": _s_weight, "1.6": _s_images, "1.7": _s_blocking, "2.1": _s_viewport, "2.4": _s_tel, "3.1": _s_title,
@@ -905,13 +1001,18 @@ def score(ev):
                 facts["note"] = c.get("note")
             out = SCORERS[cid](v, facts, kind, ev)
             val, why, extra = out if len(out) == 3 else (*out, {})
-            if val is not None and val < 1:
+            suggest = val is None and bool(extra.get("suggest"))
+            if suggest or (val is not None and val < 1):
                 if kind is not None and kind not in NEEDED_BY.get(cid, {kind}):
-                    val, extra = None, {}
-                    why = (f"{why} But {KIND_NAMES[kind]} doesn't need one, so it isn't counted." if kind in KIND_NAMES else
+                    val, extra, suggest = None, {}, False
+                    why = why.replace(NO_COST, "")
+                    why = (f"{why} That is normal for {KIND_NAMES[kind]}, so it isn't counted." if kind in KIND_NAMES else
                            f"{why} But not every business needs one, and we couldn't tell what kind of business this is. So it isn't counted.")
                 elif limited and cid in ("2.1", "3.1", "3.2"):       # the page may fill this in after it loads
                     val, extra, why = None, {}, limited["reason"]
+            if suggest and not limited:
+                put(cid, None, why, suggest=True, **{k: x for k, x in extra.items() if x and k != "suggest"})
+                continue
             if val is None:
                 extra = {}
                 if "isn't counted" not in why:
@@ -926,6 +1027,8 @@ def score(ev):
         elif cid == "7.2":
             n, un = v["n_fields"], v["unlabeled"]
             ex = f" In the code they are called: {', '.join(site_text(x, 40) for x in v['examples'])}." if un and v.get("examples") else ""
+            if un and v.get("placeholder"):
+                ex += f" {v['placeholder']} of them only {'has' if v['placeholder'] == 1 else 'have'} gray text inside the box. That text goes away when people type, and not all software reads it."
             put(cid, 1 if un == 0 else (0.5 if un * 2 <= n else 0),
                 f"{un} of {_s(n, 'box', 'boxes')} in the forms on your homepage {'has' if un == 1 else 'have'} no label.{ex}" if un else
                 "Every box in the forms on your homepage has a label.")
@@ -962,7 +1065,7 @@ def score(ev):
             n = len(v["present"])
             put(cid, 1 if n == 4 else (0.5 if n >= 2 else 0),
                 f"Your website has {n} of the 4 safety settings we look for." + (f" Missing: {len(v['missing'])} ({', '.join(v['missing'])})." if v["missing"] else ""),
-                **({"fix": _todo("This is a job for your web person or your website host. Forward them the message below.",
+                **({"impact": " ".join(HEADER_DOES[h] for h in v["missing"] if h in HEADER_DOES) + " Without them your website still works.", "fix": _todo("This is a job for your web person or your website host. Forward them the message below.",
                                  f"Please add the missing safety settings to our website, and test it afterwards ({', '.join(v['missing'])}).")} if v["missing"] else {}))
         elif cid == "8.3":
             d, share, life = v["days_left"], v.get("left_share"), v.get("lifetime_days")
@@ -986,6 +1089,10 @@ def score(ev):
                 put(cid, 0.5, f"We found {v['count']} lists of who may send email for {dom}. Only one is allowed, so mail services may ignore them all (SPF).")
             elif v["all"] in ("+all", "all"):
                 put(cid, 0.5, f"The list of who may send email for {dom} ends in a way that lets anyone send as you (SPF, {v['all']}).")
+            elif not v["all"] and v.get("redirect"):
+                put(cid, 1, f"There is a list of who may send email for {dom}. It points to another list, and we did not open that one (SPF, redirect).")
+            elif not v["all"]:
+                put(cid, 0.5, f"The list of who may send email for {dom} has no ending, so it does not say what to do with other senders (SPF, no all at the end).")
             elif v["all"] == "?all":
                 put(cid, 0.5, f"The list of who may send email for {dom} does not say what to do with other senders (SPF, ?all).")
             else:
@@ -994,6 +1101,11 @@ def score(ev):
             dom = site_text(v["domain"], 80)
             if not v["count"]:
                 put(cid, 0, f"We found no rule against fake email for {dom} (DMARC).")
+            elif v["count"] > 1:
+                put(cid, 0, f"We found {v['count']} rules against fake email for {dom}. Only one is allowed, so mail services ignore them all (DMARC).",
+                    title="Your rules against fake email cancel each other out (DMARC)", fix=_todo(
+                        "Log in where you bought your website name and open the domain settings. Keep the rule your email provider gave you and delete the others.",
+                        "Our domain has more than one rule for fake email. Please keep the right one and delete the rest (DMARC records at _dmarc)."))
             elif v["policy"] in ("quarantine", "reject"):
                 put(cid, 1, f"There is a rule against fake email for {dom}. It asks mail services to {'send it to spam' if v['policy'] == 'quarantine' else 'turn it away'} (DMARC, {v['policy']}).")
             else:
@@ -1051,11 +1163,11 @@ IMPACT = {
     "3.1": "The title is usually the headline of your link on Google. A clear one tells people that they found the right business.",
     "3.2": "This text can show under your link on Google. Without a good one, Google picks some words from your page.",
     "3.3": "The main headline tells visitors and Google what your page is about.",
-    "3.4": "Google can read these details directly. Without them, it has to work out your address and hours from the page.",
+    "3.4": "Google can read these details directly. Without them, it has to work out what you do and where from the words on the page.",
     "3.5-linked": "With a link, people can see your reviews and get directions in one tap.",
     "3.7": 'Browsers show "Not secure" next to your address. That can stop people from typing in their phone number or address.',
     "3.8": "The list helps Google find all your pages. A small website can be found without it, but new pages may take longer.",
-    "4.1": "People who want to call look at the top of the page first. If the number isn't there, some will leave.",
+    "4.1": "People who want to call look at the top of the page first. If the number isn't there, some may leave.",
     "4.2": "Some people would rather write than call, most of all after hours. Without a form, you may not hear from them.",
     "4.3": "Someone who has read a page needs one clear thing to do next. Without it, they may just leave.",
     "4.4": "People who can't quickly see how to reach you may give up and try someone else.",
@@ -1069,16 +1181,16 @@ IMPACT = {
     "6.5": "It makes trying you for the first time feel less risky.",
     "6.6": "Someone who clicks a broken link is stuck. It can also make a business look closed.",
     "7.1": "Blind visitors use software that reads the page aloud. Without a description, it can't tell them what the picture shows.",
-    "7.2": "Software that reads the page aloud can't say what to type in a box without a label. Some people will give up on the form.",
+    "7.2": "Software that reads the page aloud may not say what to type in a box without a label. Some people will give up on the form.",
     "7.3": "People who listen to a page jump from heading to heading. A skipped level makes it sound like something is missing.",
     "7.4": "Software that reads the page aloud needs the language to say the words right.",
     "7.5": "Pale text is hard to read for many older people, and for anyone on a phone in the sun.",
-    "8.1": "On public Wi-Fi, someone could step in when a visitor types your address without https. This setting makes that much harder.",
-    "8.2": "These settings block common tricks, such as showing your website inside someone else's page.",
+    "8.1": "On public Wi-Fi, someone could step in when a visitor types your address without https. This setting stops that for people who have been on your website before. It can't help on their very first visit.",
+    "8.2": "Each of these settings blocks one common trick, such as showing your website inside someone else's page.",
     "8.3": "When it runs out, browsers show a full-page warning instead of your website. Many people turn back there.",
     "8.4": "Files like these often hold passwords. With them, someone could take over your website or your accounts.",
-    "8.5": "Mail services use this list to spot fake email. Without it, it is easier to send email in your name, and your own email may land in spam.",
-    "8.6": "This rule tells mail services what to do with fake email in your name. Without it, each one decides for itself.",
+    "8.5": "Mail services use this list to check who really sent an email. Without it, your own email may land in spam more often. The list alone does not stop fake email that shows your address. That also takes the rule for fake email (DMARC).",
+    "8.6": "This rule tells mail services what to do with email that shows your exact address but isn't from you. Without it, each one goes by its own filters. The rule does nothing about addresses that only look like yours.",
     "8.7": "The signature shows mail services that an email really comes from you.",
 }
 
@@ -1091,7 +1203,7 @@ LABELS = {
     "1.6": "The size of your pictures",
     "1.7": "Files your homepage waits for",
     "2.1": "Ready for phones",
-    "2.4": "A phone number people can tap",
+    "2.4": "A call link",
     "3.1": "The title of your homepage",
     "3.2": "Your short text for Google",
     "3.3": "One main headline",
@@ -1099,7 +1211,7 @@ LABELS = {
     "3.5-linked": "A link to your Google listing",
     "3.7": "A secure connection (https)",
     "3.8": "Open to Google, with a list of your pages",
-    "4.1": "Phone number at the top",
+    "4.1": "Phone number near the top",
     "4.2": "Contact form",
     "4.3": "A clear next step on your pages",
     "4.4": "A way to get in touch",
@@ -1172,6 +1284,22 @@ def first_things(items, n=3):
     return [x[2] for x in sorted(items, key=lambda x: (PAGE_SEV_RANK.get(x[0], 3), effort_minutes(x[1])))[:n]]
 
 
+def ranked(items):
+    """[(check id, its result)], the most important first: the order of the report."""
+    return sorted(items, key=lambda x: (PAGE_SEV_RANK[advice(x[0], x[1])[0]], x[1]["score"] or 0, x[0]))
+
+
+def split_results(checks):
+    """(what is wrong, what is only a suggestion): two lists of (check id, its result), each in the report's order."""
+    return ranked([(c, d) for c, d in checks.items() if d["score"] is not None and d["score"] < 1]), \
+        ranked([(c, d) for c, d in checks.items() if d["score"] is None and d.get("suggest")])
+
+
+def no_score_note(category, checks):
+    """Why an area has no score although we looked: all we can say is that we didn't spot it."""
+    return "nothing to score" if any(checks.get(i, {}).get("suggest") for i in category[2]) else "not checked"
+
+
 def pages_section(pages, note=None):
     """'PAGES CHECKED' lines for the Pro checkup: the extra pages, not part of the grade."""
     L = []
@@ -1214,10 +1342,8 @@ def pages_section(pages, note=None):
 def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=None, pages_note=None):
     checks = sc["check_scores"]
 
-    def ranked(items):
-        return sorted(items, key=lambda x: (PAGE_SEV_RANK[advice(x[0], x[1])[0]], x[1]["score"], x[0]))
-    all_fails = [(cid, d) for cid, d in checks.items() if d["score"] is not None and d["score"] < 1]
-    fails_sorted = ranked([f for f in all_fails if f[0] not in SECTION_IDS])       # graded checks only
+    all_fails, suggestions = split_results(checks)
+    fails_sorted = [f for f in all_fails if f[0] not in SECTION_IDS]               # graded checks only
     passes = sorted(cid for cid, d in checks.items() if d["score"] == 1)
     sections = sc.get("sections") or {}
 
@@ -1229,7 +1355,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
     def finding(i, cid, d):
         sev, title, effort, fix, impact = advice(cid, d)
         steps, ask = split_todo(fix)
-        A(f"### {i}. {title} ({SEVERITY_WORDS[sev]})")
+        A(f"### {i}. {title} ({SUGGESTION_WORD if d.get('suggest') else SEVERITY_WORDS[sev]})")
         A(f"- **What we saw:** {_md_text(d['why'], 900)}")
         A(f"- **Why it matters:** {impact}")
         A(f"- **What to do:** {steps}")
@@ -1266,7 +1392,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
         A(f"**We could not check most of this website. The reason: {_md_text(why, 300)}.** This is a limit of our checker, not a fault of the website. "
           "Below is the little we could check. Nothing else counts against you.")
     A("")
-    everything = fails_sorted + ranked([f for f in all_fails if f[0] in SECTION_IDS])
+    everything = fails_sorted + [f for f in all_fails if f[0] in SECTION_IDS]
     if everything:
         first = first_things([(advice(c, d)[0], advice(c, d)[2], (c, d)) for c, d in everything])
         A(f"## DO THESE {len(first)} THINGS FIRST" if len(first) > 1 else "## DO THIS FIRST")
@@ -1285,9 +1411,10 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
     A("")
     A("| Area | Score | Part of grade | What it is about |")
     A("|---|---|---|---|")
-    for cname, _w, _ids in CATEGORIES:
+    for cat in CATEGORIES:
+        cname = cat[0]
         cs = sc['categories'][cname]['score']
-        A(f"| {cname} | {'not checked' if cs is None else str(cs) + ' of 100'} | {sc['categories'][cname]['weight']}% | {CAT_LINES[cname]} |")
+        A(f"| {cname} | {no_score_note(cat, checks) if cs is None else str(cs) + ' of 100'} | {sc['categories'][cname]['weight']}% | {CAT_LINES[cname]} |")
     for sname, _ids in SECTIONS:
         if sname in sections and sections[sname]["checks"]:
             ss = sections[sname]["score"]
@@ -1307,10 +1434,17 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
         A(("We found nothing to fix in the checks that count for your grade." if graded else "We found nothing to fix in the little we could check.")
           + ("" if variant == "selfserve" else " The Audit + Fix Plan adds a side-by-side with two local competitors."))
         A("")
+    if suggestions:
+        A("## WORTH A LOOK (costs nothing in your grade)")
+        A("")
+        A(SUGGESTION_LINE)
+        A("")
+        for i, (cid, d) in enumerate(suggestions, 1):
+            finding(i, cid, d)
     for sname, ids in SECTIONS:
         if sname not in sections or not sections[sname]["checks"]:
             continue                       # evidence from before these rows existed
-        sfails = ranked([f for f in all_fails if f[0] in ids])
+        sfails = [f for f in all_fails if f[0] in ids]
         ss = sections[sname]["score"]
         A("---")
         A("")
@@ -1342,7 +1476,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
     A("Nothing here counts against you.")
     A("")
     for cid, d in sorted(checks.items(), key=lambda x: x[0]):
-        if d["score"] is None:
+        if d["score"] is None and not d.get("suggest"):
             A(f"- **{LABELS.get(cid, cid)}:** {_md_text(d['why'], 900)}")
     for _cid, label, why in NOT_MEASURED:
         A(f"- **{label}:** {why}")
