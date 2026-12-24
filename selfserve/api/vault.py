@@ -6,7 +6,8 @@ saved copy: the same findings, the same score, also when the website is down tha
 REPORT_STORE says where:
   disk (default)  files under APEX_DATA_DIR/reports. Only as lasting as that disk, and Render's free
                   plan wipes it: with real money it counts only when REPORT_DISK_IS_PERMANENT=1
-                  says that the disk survives a restart (a paid disk, mounted at APEX_DATA_DIR)
+                  says that the disk survives a restart (a paid disk, mounted at APEX_DATA_DIR, which
+                  must be set and outside the folders for temporary files)
   s3              any S3-compatible storage (Backblaze B2, Cloudflare R2, AWS, ...):
                     S3_ENDPOINT   https address of the service, e.g. https://s3.us-east-005.backblazeb2.com
                     S3_BUCKET     a PRIVATE bucket used for nothing else
@@ -23,7 +24,8 @@ has already seen (replace=True). After every first save we read back what is rea
 servers saving at the same moment end up with the same report.
 Files older than KEEP_S are deleted by purge(); a refunded one is deleted at once. keep() starts the
 time over for a subscriber whose website can't be checked this month.
-note() and noted() keep an empty file for something that can't be written on the Square order.
+note() and noted() keep a few words for something that can't be written on the Square order: which things the
+owner was told about (so a restart doesn't tell them twice), and when somebody outside last looked at the server.
 Errors are VaultDown: "couldn't tell", never "there is none".
 """
 import gzip
@@ -75,7 +77,18 @@ def problem():
         return _s3_problem()
     if os.environ.get("REPORT_DISK_IS_PERMANENT", "").strip() != "1":
         return "REPORT_STORE is disk, but REPORT_DISK_IS_PERMANENT=1 doesn't say that this disk survives a restart"
+    where = os.environ.get("APEX_DATA_DIR", "").strip()
+    if not where:
+        return "REPORT_STORE is disk, but APEX_DATA_DIR doesn't say where that disk is"
+    if not os.path.isabs(where) or (_is_temporary(where) and os.environ.get("SELFSERVE_TEST_ALLOW_LOOPBACK") != "1"):
+        return "APEX_DATA_DIR must be a full path on the disk that survives a restart, not in a folder for temporary files"
     return ""
+
+
+def _is_temporary(folder):
+    real = os.path.realpath(folder)
+    return any(real == t or real.startswith(t.rstrip("/") + "/")
+               for t in {os.path.realpath(x) for x in (tempfile.gettempdir(), "/tmp", "/var/tmp", "/dev/shm")})
 
 
 def chosen():
@@ -142,14 +155,15 @@ def keep(order_id):
         _put(_name(order_id), raw, only_new=False)
 
 
-def note(what, order_id):
-    """Remember, for as long as a report, that `what` was done for this order."""
+def note(what, order_id, text="1"):
+    """Remember, for as long as a report, that `what` was done for this order (or, without an order, a short text)."""
     if kind() != "off":
-        _put(_name(what + "|" + order_id), b"1", only_new=False)
+        _put(_name(what + "|" + order_id), text.encode(), only_new=False)
 
 
 def noted(what, order_id):
-    return kind() != "off" and _get(_name(what + "|" + order_id)) is not None
+    """The text of that note, or "" when there is none. Raises VaultDown."""
+    return ((_get(_name(what + "|" + order_id)) if kind() != "off" else None) or b"").decode("utf-8", "replace")
 
 
 def purge(now=None):
@@ -193,14 +207,15 @@ def _probe():
                    "until": time.monotonic() + (WORKS_S if ok else BROKEN_S)})
 
 
-def works():
-    """True when a report can be saved and read back, as of a while ago. Only the first call waits."""
+def works(wait=False):
+    """True when a report can be saved and read back, as of a while ago. Only the first call waits; with
+    wait=True an answer that ran out is looked up again first."""
     if kind() == "off" or (kind() == "s3" and _s3() is None):
         return False
-    if _state["for"] != _settings():
+    if _state["for"] != _settings() or (wait and time.monotonic() > _state["until"]):
         if _lock.acquire(timeout=6 * TIMEOUT_S):
             try:
-                if _state["for"] != _settings():
+                if _state["for"] != _settings() or time.monotonic() > _state["until"]:
                     _probe()
             finally:
                 _lock.release()

@@ -37,6 +37,7 @@ send(kind, to, **ctx) never raises: it returns True when the server accepted the
 email, None when we sent it but never heard whether it was accepted, and False otherwise. Failures are logged by error type only, never with
 an address, an order id or a password.
 """
+import hashlib
 import os
 import re
 import smtplib
@@ -49,6 +50,8 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from urllib.parse import quote
+
+import vault
 
 ADDR_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
@@ -445,6 +448,30 @@ def _test_mail():
         _note(False, type(e).__name__, keep=REFUSED_S)
 
 
+_refused = {}                    # hash of an address -> how often in a row the mail server clearly said no to it
+
+
+def _who(to):
+    return hashlib.sha256(to.strip().lower().encode()).hexdigest()
+
+
+def refused(to):
+    """How often in a row the server gave a plain, final no (a 5xx answer) to an email for this address, since this
+    process started. Whether it says that to everyone is another question: see works()."""
+    with _health_lock:
+        return _refused.get(_who(to), 0)
+
+
+def _count_no(to, e):
+    codes = [c for c, _ in e.recipients.values()] if isinstance(e, smtplib.SMTPRecipientsRefused) else \
+            [e.smtp_code] if isinstance(e, smtplib.SMTPDataError) else []
+    if codes and all(500 <= c < 600 for c in codes):          # 4xx means "later"
+        with _health_lock:
+            _refused[_who(to)] = _refused.get(_who(to), 0) + 1
+            while len(_refused) > 1000:
+                _refused.pop(next(iter(_refused)))
+
+
 def _doubt(why):
     """An email was refused. Test at most once per DOUBT_S; nobody waits for it."""
     if not owner():              # practice mode only: with real money ALERT_EMAIL is required
@@ -472,10 +499,10 @@ def _spawn(fn, failed):
         failed()
 
 
-def works():
+def works(wait=False):
     """True when emails go out, as far as we know. Only the first callers wait for the mail server,
     and never longer than one check; later ones get the last answer while a stale one is checked
-    again in the background."""
+    again in the background (with wait=True: checked again first)."""
     if not enabled():
         return False
     if backend() == "capture":
@@ -488,6 +515,13 @@ def works():
                     _check()
             finally:
                 _check_lock.release()
+        return bool(_known()[0])
+    if not fresh and wait and _check_lock.acquire(timeout=SEND_LIMIT_S):
+        try:
+            if not _known()[1]:
+                _test_mail() if refused and owner() else _check()
+        finally:
+            _check_lock.release()
         return bool(_known()[0])
     if not fresh and _check_lock.acquire(blocking=False):
         def again():
@@ -522,12 +556,15 @@ def send(kind, to, **ctx):
         ok = _smtp_send(msg)
         if ok:
             _note(True)
+            with _health_lock:
+                _refused.pop(_who(to), None)
         else:
             sys.stderr.write(f"mail {kind}: no answer from the mail server\n")
         return ok
     except Exception as e:       # an email must never break a request or a run
         why = type(e).__name__
         sys.stderr.write(f"mail {kind} not sent: {why}\n")
+        _count_no(to, e)
         if why in REFUSALS:      # maybe only this email or this address, maybe everything
             _doubt(why)
         else:
@@ -538,22 +575,34 @@ def send(kind, to, **ctx):
 _alerted = {}                    # what -> when: the owner hears about one thing once a day (this process)
 
 
-def alert(what, *lines, about=""):
+def alert(what, *lines, about="", once=False):
     """Tell the owner that something needs a person: `what` in the subject and the log, `about`
-    (which sale) and the lines only in the email. The same thing is mailed at most once a day.
-    True when they have it, from now or from earlier today; False when it's worth another try.
+    (which sale) and the lines only in the email. The same thing is mailed at most once a day; with once=True
+    once and never again, also after a restart (that is noted in the storage, for as long as a report is kept).
+    True when they have it, from now or from earlier; False when it's worth another try.
     Never raises."""
+    key = what + "|" + about
     with _health_lock:
-        key = what + "|" + about
         t = _alerted.get(key)
-        if t is not None and time.monotonic() - t < 86400:
+        if t is not None and (once or time.monotonic() - t < 86400):
             return True
         _alerted[key] = time.monotonic()
         while len(_alerted) > 1000:
             _alerted.pop(next(iter(_alerted)))
+    if once:
+        try:
+            if vault.noted("told|" + what, about):
+                return True
+        except vault.VaultDown:                  # can't tell: twice is better than never
+            pass
     sys.stderr.write("ALERT " + _safe_line(what, 80) + "\n")
     ok = bool(owner()) and send("owner_alert", owner(), items=[what[0].upper() + what[1:] + "."] + list(lines)) is not False
     if not ok:
         with _health_lock:
             _alerted.pop(key, None)
+    elif once:
+        try:
+            vault.note("told|" + what, about)
+        except vault.VaultDown:
+            pass
     return ok

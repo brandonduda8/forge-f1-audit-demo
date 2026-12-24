@@ -210,15 +210,20 @@ def _quick(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "GUESS_SLOT_S", 0)
     monkeypatch.setattr(server.vault, "RACE_S", 0)
     mailer._alerted.clear()
+    mailer._refused.clear()
     with server._lock:
         for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
                   server._sending, server._unsure, server._orders_met, server._orders_paid, server._owed,
-                  server._taken_up, server._done, server._rooms):
+                  server._taken_up, server._done, server._rooms, server._sales, server._book,
+                  server._hops_seen, server._handed):
             d.clear()
         server._paid_waiting = 0
         server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
-                             partial=False)                       # tried: no sweep unless a test asks
-        server._notices.update(accepted=0, rejected=0)
+                             partial=False, read=0.0)             # tried: no sweep unless a test asks
+        server._notices.update(last=0.0, bad=0.0)
+        server._watch.update(seen=0.0, told=False, saved=0.0)
+        server._look["next"] = time.time() + 10 ** 6              # and no look at itself either
+        server._book_read[0] = False
         server._last_status = None
     server.jobs.clear()
     yield
@@ -1042,7 +1047,7 @@ def test_monitor_workflow_is_gated_on_secrets():
     assert "schedule:" in yml and "workflow_dispatch:" in yml
     assert "secrets.APEX_API_BASE" in yml and "secrets.APEX_ADMIN_TOKEN" in yml
     assert yml.count("-X POST") == 1 and "/api/admin/run-monitoring" in yml
-    assert "nothing to do" in yml and "exit 0" in yml
+    assert "so nothing was re-checked" in yml and "exit 0" in yml
     assert "Bearer $APEX_ADMIN_TOKEN\" " not in yml            # token is never on a curl command line
 
 
@@ -1410,6 +1415,7 @@ def real_money(monkeypatch):
     monkeypatch.setenv("REPORT_STORE", "disk")
     monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    monkeypatch.setattr(server.vault, "_is_temporary", lambda folder: False)                 # (tests live in a temporary folder)
 
 
 def on_sale(api):

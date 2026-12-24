@@ -213,12 +213,13 @@ def parts(monkeypatch):
     monkeypatch.setitem(server.PARTS, "checker", lambda: s["checker"])
     monkeypatch.setitem(server.PARTS, "pdf", lambda: s["pdf"])
     monkeypatch.setattr(server, "CHECK_KEEP_S", dict.fromkeys(server.CHECK_KEEP_S, 0))
+    monkeypatch.setattr(server, "TWO_LOOKS_S", 0)                 # (the minute between two looks has its own test)
     return s
 
 
-def deep(api):                                                                               # noqa: F811
-    code, _, body = call(api, "/health?deep=1")
-    assert set(body) == {"ok", "parts"} and body["ok"] == (code == 200)
+def deep(api, ip=None):                                                                      # noqa: F811
+    code, _, body = call(api, "/health?deep=1", headers={"X-Forwarded-For": ip} if ip else None)
+    assert body["ok"] == (code == 200) and set(body["why"]) == {k for k, ok in body["parts"].items() if not ok}
     return code, [k for k, ok in body["parts"].items() if not ok]
 
 
@@ -230,7 +231,9 @@ def test_health_notices_each_part_and_mails_the_owner_once(sq, site, mail, api, 
     assert wait_for(lambda: to(mail, OWNER)) and quiet()
     assert to(mail, OWNER) == ["Checkup alert: Checker stopped working."]
     parts["checker"] = True
-    assert deep(api) == (200, [])
+    for _ in range(3):
+        assert deep(api) == (200, []) and quiet()
+    assert to(mail, OWNER)[1:] == ['Checkup alert: The trouble with "checker" is over.']                    # and that is news once, too
     sq.fail_paths["/v2/"] = 500
     assert deep(api) == (503, ["payments"])
     sq.fail_paths.clear()
@@ -252,7 +255,9 @@ def test_health_notices_mail_and_missing_settings_with_real_money(sq, site, mail
     monkeypatch.setenv("TRUST_PROXY", "1")                        # behind a proxy, and anybody can make up an address
     assert deep(api) == (503, ["settings"])
     monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
-    assert deep(api) == (200, [])
+    assert deep(api, "203.0.113.7") == (200, [])
+    monkeypatch.delenv("TRUST_PROXY")
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS")
     monkeypatch.delenv("ALERT_EMAIL")
     assert deep(api) == (503, ["settings"])
     monkeypatch.setenv("ALERT_EMAIL", OWNER)
@@ -460,22 +465,65 @@ def test_an_order_settled_while_the_sweep_was_reading_is_not_owed(sq, site, mail
     assert server.sweep()["owed"] == 0 and not server._owed
 
 
-def test_payment_notices_signed_with_another_key_are_noticed(sq, site, mail, api, parts, monkeypatch):        # noqa: F811
-    monkeypatch.setenv("SQUARE_WEBHOOK_SIGNATURE_KEY", "k" * 22)
-    monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
+@pytest.fixture
+def notice(api, monkeypatch):                                                                # noqa: F811
+    """Sends a payment notice about an order, signed with a key (ours is 22 times k)."""
     import base64
     import hashlib
     import hmac
+    monkeypatch.setenv("SQUARE_WEBHOOK_SIGNATURE_KEY", "k" * 22)
+    monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
 
-    def notice(key):
-        raw = json.dumps({"type": "payment.created"}).encode()
+    def send(key, order="ORDSOMEONEELSES0000000001"):
+        raw = json.dumps({"type": "payment.updated", "data": {"object": {"payment": {"order_id": order, "status": "COMPLETED"}}}}).encode()
         sig = base64.b64encode(hmac.new(key, b"https://api.example/api/square/webhook" + raw, hashlib.sha256).digest()).decode()
         return call(api, "/api/square/webhook", raw=raw, headers={"x-square-hmacsha256-signature": sig})[0]
-    assert call(api, "/api/square/webhook", {"a": 1})[0] == 401 and deep(api) == (200, [])   # a passer-by without a signature
-    assert notice(b"another key") == 401 and deep(api) == (503, ["notices"])
+    return send
+
+
+def test_payment_notices_signed_with_another_key_are_noticed(sq, site, mail, api, parts, notice):            # noqa: F811
+    o = sold(sq, "REALSALE", age=30)
+    assert notice(b"another key", o) == 401 and deep(api) == (200, [])                       # we don't know yet that this one is paid
+    assert report(api, o)[0] == 200
+    assert notice(b"another key", o) == 401                       # Square tries again
+    assert deep(api) == deep(api) == (503, ["notices"])
     assert owner_hears(mail, "Notices stopped working.")
+    assert notice(b"k" * 22, o) == 200 and deep(api) == (200, [])
+    assert wait_for(lambda: to(mail, OWNER)[1:] == ['Checkup alert: The trouble with "notices" is over.'])
+
+
+def test_a_strangers_false_notices_are_no_alarm(sq, site, mail, api, parts, notice, monkeypatch):            # noqa: F811
+    """Anybody can send us one, and anybody can open a checkout and name its order."""
+    assert call(api, "/api/square/webhook", {"a": 1})[0] == 401
+    own = call(api, "/api/checkout", {"url": "bobs-roofing.example"})[2]["order_id"]
+    for x in ("ORDMADEUP0000000000000001", own) * 5:
+        assert notice(b"a guess", x) == 401
+    for junk in (b"x", b"[]", b"{}", b"[" * 5000, b'{"type": "payment.updated", "data": 7}'):
+        assert call(api, "/api/square/webhook", raw=junk, headers={"x-square-hmacsha256-signature": "zz"})[0] == 401
+    assert deep(api) == deep(api) == (200, []) and mail == []
+
+
+def test_a_sale_that_no_notice_followed_is_noticed(sq, site, mail, api, parts, notice, monkeypatch):         # noqa: F811
+    """The webhook was never set up, or points somewhere else: nothing false arrives either."""
+    monkeypatch.setattr(server, "STARTED", time.time() - 7200)
+
+    def sold(sq, tag, age):                                                                  # somebody else's report is no matter here
+        sq.add(oid(tag), SITE, created=time.time() - age, delivered=True)
+        sq.orders[oid(tag)]["metadata"]["apex_ready_mailed"] = "1"
+    sold(sq, "BEFOREUS", 8000)                                    # the server before us may have had the notice for this one
+    sold(sq, "JUSTNOW", 300)                                      # and this one's may still come
+    server.sweep()
+    assert deep(api) == (200, [])
+    sold(sq, "UNHEARD", 1200)
+    server.sweep()
+    assert deep(api) == deep(api) == (503, ["notices"])
+    assert "no payment notice" in call(api, "/health?deep=1")[2]["why"]["notices"]
     assert notice(b"k" * 22) == 200 and deep(api) == (200, [])
-    assert notice(b"another key") == 401 and deep(api) == (200, [])                          # anyone can send us a bad one
+    now = time.time()
+    monkeypatch.setattr(server.time, "time", lambda: now + 3600)  # they came once, and stopped
+    sold(sq, "UNHEARD2", 1600)
+    server.sweep()
+    assert deep(api) == (503, ["notices"])
 
 
 def test_a_part_that_is_busy_keeps_its_last_answer_and_the_owner_hears_once(sq, site, mail, api, parts):      # noqa: F811
@@ -483,12 +531,11 @@ def test_a_part_that_is_busy_keeps_its_last_answer_and_the_owner_hears_once(sq, 
     assert deep(api) == (200, [])                                 # busy with real work is no fault
     parts["checker"] = False
     assert [deep(api) for _ in range(3)] == [(503, ["checker"])] * 3
-    mailer._alerted.clear()                                       # (not the once-a-day rule: only a change is news)
     parts["checker"] = None
     assert deep(api) == (503, ["checker"])
     parts["checker"] = False
     assert deep(api) == (503, ["checker"])
-    assert owner_hears(mail, "Checker stopped working.")
+    assert owner_hears(mail, "Checker stopped working.") and quiet() and len(mail) == 1
 
 
 # ---------------------------------------------------------------- what only a person can settle
