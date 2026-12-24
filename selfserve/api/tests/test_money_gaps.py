@@ -670,7 +670,9 @@ def test_when_square_plainly_refuses_to_record_the_buyer_still_gets_the_report(s
     pay._request = lambda m, p, b=None: (status, {"errors": [{"code": "FORBIDDEN"}]}) if m == "PUT" else real(m, p, b)
     try:
         assert report(api, o)[0] == 200
-        assert "ALERT a report was handed over that Square won't let us record" in capsys.readouterr().err
+        err = []
+        assert wait_for(lambda: err.append(capsys.readouterr().err)
+                        or "ALERT a report was handed over that Square won't let us record" in "".join(err))
         fresh_server()
         site.up = False
         code, body = refund(api, o)
