@@ -468,13 +468,19 @@ def _answer(query, records, rcode=0, tc=False):
 class FakeResolver:
     def __init__(self, table, truncate=()):
         self.table, self.truncate = table, set(truncate)
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.bind(("127.0.0.1", 0))
-        self.port = self.udp.getsockname()[1]
-        self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.tcp.bind(("127.0.0.1", self.port))
-        self.tcp.listen(4)
+        for left in range(50, -1, -1):                          # a port that is free for UDP may be taken for TCP: take another pair
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.bind(("127.0.0.1", 0))
+            self.port = self.udp.getsockname()[1]
+            self.tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                self.tcp.bind(("127.0.0.1", self.port))
+                self.tcp.listen(4)
+                break
+            except OSError:
+                self.close()
+                if not left:
+                    raise
         self.tcp_used = 0
         threading.Thread(target=self._udp_loop, daemon=True).start()
         threading.Thread(target=self._tcp_loop, daemon=True).start()
@@ -520,6 +526,20 @@ class FakeResolver:
     def close(self):
         self.udp.close()
         self.tcp.close()
+
+
+def test_the_pretend_resolver_finds_a_free_pair_of_ports(monkeypatch):
+    real, refused = socket.socket.bind, []
+
+    def bind(self, addr):
+        if self.type == socket.SOCK_STREAM and len(refused) < 3:
+            refused.append(addr)
+            raise OSError(98, "Address already in use")
+        return real(self, addr)
+    monkeypatch.setattr(socket.socket, "bind", bind)
+    r = FakeResolver({})
+    r.close()
+    assert len(refused) == 3 and r.port
 
 
 def test_dns_client_reads_txt_nxdomain_nodata_and_falls_back_to_tcp():
