@@ -149,6 +149,31 @@ def _evidence():
     out += [("8.5", {"domain": "x.example", "count": n, "all": a}, {}, {}) for n, a in ((0, None), (1, "~all"), (1, None), (1, "+all"), (1, "?all"), (2, "-all"))]
     out += [("8.6", {"domain": "x.example", "count": n, "policy": q}, {}, {}) for n, q in ((0, None), (1, "none"), (1, None), (1, "reject"), (1, "quarantine"))]
     out += [("8.7", {"found": True, "selector": "google"}, {}, {})]
+    # the rarer ones: hidden and unknown numbers, chat buttons, forms drawn by a program, forwarding, odd email settings
+    out += [("2.4", [], f, {}) for f in ({"hidden": 1}, {"chat": True, "phones": ["+52 998 555 0142"]}, {"maybe": True})]
+    out += [("4.1", {"phone_in_header_or_hero": False, "sample": s}, f, {}) for s, f in (([], {"hidden": True}), ([], {"maybe": True}), (["630 555 0123"], {"elsewhere": True}))]
+    out += [("3.1", {"title": t, "len": len(t)}, {}, {}) for t in ("\u9eba" * 6, "\u9eba" * 40)] + [("3.2", {"description": "\u9eba" * n, "len": n}, {}, {}) for n in (10, 80, 140)]
+    out += [("4.2", {"n_forms": 1, "forms": []}, {**kinds, **f}, {}) for f in (
+        {"drawn": True}, {"kinds": ["login"]}, {"kinds": ["empty"]}, {"kinds": ["shop"]}, {"kinds": ["other"]}, {"kinds": ["comment"]}, {"kinds": ["review"]}, {"kinds": ["job"]}, {"kinds": ["unclear"]},
+        {"contact": {"state": "gone", "target": "/c"}}, {"contact": {"state": "none"}, "mail": True, "phone": False}, {"contact": {"state": "none"}, "phone": False})]
+    out += [("4.4", {"contact_links": [], "form_or_tel_on_target": False}, {"contact": c, **f}, {}) for c, f in (
+        ({"state": "ok", "drawn": True, "target": "/c"}, {}), ({"state": "none"}, {"home_mail": 1}), ({"state": "none"}, {"home_phone": 1}), ({"state": "none"}, {"more": 4}))]
+    out += [("4.6", {"hours_stated": h, "service_area_stated": False}, {"address": a, "where": "on your homepage", "later": later}, {}) for h in (True, False) for a in (True, False) for later in (True, False)]
+    out += [(c, False, {"where": "on your homepage", "later": True}, {}) for c in ("4.5", "5.2", "6.1", "6.2", "6.5")]
+    out += [("4.3", {"pages_checked": ["a"], "pages_with_cta": []}, {"judged": 1, "later": True}, {})]
+    out += [("3.4", v, {}, {}) for v in (["Evil" * 40], ["Organization", "BreadcrumbList"])]
+    out += [("3.8", {"robots": r, "sitemap_xml": s}, f, {}) for r, s, f in (
+        (503, None, {"robots_why": f1_pages.R_ROBOTS_ERROR}), (None, None, {"robots_why": f1_pages.R_ROBOTS_SILENT}), (200, None, {"light": True}), (200, 503, {}), (403, 200, {}), (200, 404, {"light": True}))]
+    out += [("6.6", {"checked": n, "broken": b}, {**links, **f}, {}) for n, b, f in (
+        (9, [{"url": "https://x.example/l", "status": f1_net.W_LOOP}], {}), (4, [], {"unsure": [dict(unsure, own=True, robots=True, why=f1_net.W_ROBOTS)] * 5}), (4, [], {"unsure": [dict(unsure, own=True)] * 5}),
+        (9, [], {"unsure": [dict(unsure, own=False)] * 2}), (3, [], {"unsure": [dict(unsure, own=True, why=w) for w in (f1_net.W_PORT, f1_net.W_PACKED, f1_net.W_HOPS)]}))]
+    out += [("8.5", {"domain": "x.example", "count": 1, "all": a, **f}, {}, {}) for a, f in ((None, {"redirect": True}), ("~all", {"lookups": 12}))]
+    out += [("8.6", {"domain": "x.example", "count": n, "policy": q}, {}, {}) for n, q in ((2, "none"), (1, "score100"))]
+    out += [("8.2", {"present": [h for h in f1_trust.OTHER_HEADERS if h != one], "missing": [one]}, {}, {}) for one in f1_trust.OTHER_HEADERS]
+    out += [("7.2", {"n_fields": 3, "unlabeled": 3, "placeholder": n, "examples": ["email"]}, {}, {}) for n in (1, 3)]
+    out += [("6.6", {"checked": 1, "broken": []}, {**links, "unsure": [dict(unsure, own=True, robots=True, down=False, why=f1_net.W_ROBOTS)] * 8}, {})]
+    out += [("4.3", {"pages_checked": ["a"], "pages_with_cta": []}, {"judged": 0}, {})]
+    out += [("1.1", ms, {"tries": 1}, {"mode": "light"}) for ms in (300, 900, 2100)] + [("1.1", 1500, {"tries": 3, "hops": 2}, {})]
     return out
 
 
@@ -156,7 +181,7 @@ def _all_said():
     """(check, kind, score, what was seen, the whole finding) for every row of evidence and kind of business."""
     out = []
     for cid, value, facts, more in _evidence():
-        for kind in (None, "home", "restaurant", "shop", "salon", "health", "professional", "other", "unknown"):
+        for kind in (None, "home", "restaurant", "shop", "salon", "health", "professional", "church", "school", "other", "unknown"):
             ev = {"final_url": "https://x.example/", "checks": {cid: {"value": value, "facts": facts, "method": "m"}}, **more}
             if kind:
                 ev["kind"] = {"id": kind}

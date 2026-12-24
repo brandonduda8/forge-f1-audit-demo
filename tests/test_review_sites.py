@@ -40,9 +40,8 @@ def runs():
         return dict(zip(IDS, pool.map(lambda n: (run_one(n), run_one(n, "light")), IDS)))
 
 
-@pytest.mark.parametrize("name,_w,faults,maybe,says,never", SITES, ids=IDS)
-def test_the_report_is_true(runs, name, _w, faults, maybe, says, never):
-    r = runs[name][0]
+def judge(r, faults, maybe, says, never):
+    """Every way in which a report can differ from the right answers, at once."""
     if "refused" in says:
         assert not r.raw["ok"] and r.raw["fatal"] and says["refused"] in r.raw["error"], r.raw.get("error") or r.raw.get("grade")
         return
@@ -55,6 +54,11 @@ def test_the_report_is_true(runs, name, _w, faults, maybe, says, never):
     wrong.update({f"WORDS {i}": r.words(i) for i, x in never.items() if x in r.words(i)})
     wrong.update({f"A WORDING THAT COSTS POINTS {i}": r.words(i) for i, f in r.flags.items() if (i in WORDINGS) != bool(f.get("suggestion"))})
     assert not wrong, json.dumps(wrong, indent=1, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("name,_w,faults,maybe,says,never", SITES, ids=IDS)
+def test_the_report_is_true(runs, name, _w, faults, maybe, says, never):
+    judge(runs[name][0], faults, maybe, says, never)
 
 
 # rows that look for words we know: "we didn't spot it" is a suggestion, never a fault
