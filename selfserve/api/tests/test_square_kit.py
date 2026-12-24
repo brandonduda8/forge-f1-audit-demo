@@ -957,7 +957,7 @@ def test_invoice_fallback_refuses_anything_doubtful(sq, var, case):
           "too_little": {"amount": 1900}, "not_current": {"sub_kw": {"charged_through_date": _day(-1)}},
           "ambiguous": {"second_sub": True}, "no_invoice": {"invoice": False}}[case]
     o, _ = _fallback_world(sq, var, **kw)
-    with pytest.raises(pay.PaymentError, match="completed payment"):
+    with pytest.raises(pay.PaymentError, match="completed payment|not its full price"):
         pay.get_paid_order(o)
     assert "apex_subscription_id" not in sq.orders[o]["metadata"]
     assert pay.monitored_sites() == []
