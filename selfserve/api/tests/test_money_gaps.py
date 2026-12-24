@@ -35,7 +35,7 @@ def oid(tag):
 @pytest.fixture
 def sq(monkeypatch, tmp_path):
     fake = FakeSquare(page_size=3)
-    for k in PRICES + ("SQUARE_MONITOR_PLAN_VARIATION_ID", "MAIL_BACKEND", "TRUST_PROXY", "CLIENT_IP_HEADER"):
+    for k in PRICES + ("SQUARE_MONITOR_PLAN_VARIATION_ID", "MAIL_BACKEND", "TRUST_PROXY", "CLIENT_IP_HEADER", "TRUSTED_PROXY_HOPS"):
         monkeypatch.delenv(k, raising=False)
     for k, v in {"SQUARE_ACCESS_TOKEN": "EAAAfake", "SQUARE_ENV": "sandbox", "SQUARE_LOCATION_ID": LOC,
                  "SQUARE_API_BASE": fake.base, "REPORT_STORE": "off", "SELFSERVE_TEST_ALLOW_LOOPBACK": "1",

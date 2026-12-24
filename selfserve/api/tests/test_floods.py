@@ -272,6 +272,7 @@ def ask_as(web, ip, path, body=None):
 def anyone(monkeypatch):
     """Behind a proxy whose header a visitor can fake: every request may come from a new address."""
     monkeypatch.setenv("TRUST_PROXY", "1")
+    monkeypatch.delenv("TRUSTED_PROXY_HOPS", raising=False)
 
 
 def flood(n, one):
