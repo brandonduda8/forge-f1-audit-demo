@@ -713,8 +713,10 @@ def _paid_payment(order, pending=None):
         if not pid or not ORDER_RE.match(pid):
             continue
         code, out = _request("GET", "/v2/payments/" + urllib.parse.quote(pid))
-        if code != 200:
+        if code == 404:
             continue
+        if code != 200:                      # without this one we can't say how much was paid
+            raise SquareUnavailable(f"Square answered {code} for a payment")
         pay = out.get("payment") or {}
         if pay.get("order_id") != order.get("id"):
             continue

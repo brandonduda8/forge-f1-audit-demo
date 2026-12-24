@@ -51,8 +51,8 @@ def restart(tmp_path, n=[0]):
 
 def quiet():
     """Nothing is being done in the background, and nothing is about to be."""
-    return wait_for(lambda: not server._prewarming and not any(
-        x.heap and x.heap[0][0] < time.monotonic() + 5 for x in list(server.jobs._lanes.values())))
+    return wait_for(lambda: not server._prewarming and not any(                             # (a job that runs is in keys only)
+        len(x.keys) > len(x.heap) or (x.heap and x.heap[0][0] < time.monotonic() + 5) for x in list(server.jobs._lanes.values())))
 
 
 def sold(sq, tag, age=3600, email="buyer@example.com", **kw):                                # noqa: F811
@@ -504,24 +504,30 @@ def test_a_strangers_false_notices_are_no_alarm(sq, site, mail, api, parts, noti
 
 
 def test_a_sale_that_no_notice_followed_is_noticed(sq, site, mail, api, parts, notice, monkeypatch):         # noqa: F811
-    """The webhook was never set up, or points somewhere else: nothing false arrives either."""
+    """The webhook was never set up, or points somewhere else: nothing false arrives either. A free server sleeps and is
+    started anew between a sale and the look that finds this, so the storage remembers when a good notice came last."""
+    monkeypatch.setattr(server, "NOTICE_SAVE", (0,))
     monkeypatch.setattr(server, "STARTED", time.time() - 7200)
 
-    def sold(sq, tag, age):                                                                  # somebody else's report is no matter here
+    def sale(tag, age):                                                                      # (whose report is no matter here)
         sq.add(oid(tag), SITE, created=time.time() - age, delivered=True)
         sq.orders[oid(tag)]["metadata"]["apex_ready_mailed"] = "1"
-    sold(sq, "BEFOREUS", 8000)                                    # the server before us may have had the notice for this one
-    sold(sq, "JUSTNOW", 300)                                      # and this one's may still come
-    server.sweep()
+        server.sweep()
+    sale("BEFOREUS", 8000)                                        # before we knew anything: that proves nothing
+    sale("JUSTNOW", 300)                                          # and this one's notice may still come
     assert deep(api) == (200, [])
-    sold(sq, "UNHEARD", 1200)
-    server.sweep()
+    sale("UNHEARD", 1200)
     assert deep(api) == deep(api) == (503, ["notices"])
     assert "no payment notice" in call(api, "/health?deep=1")[2]["why"]["notices"]
-    assert notice(b"k" * 22) == 200 and deep(api) == (200, [])
+    assert notice(b"k" * 22) == 200 and deep(api) == (200, []) and quiet()
+    fresh_server()
+    server.sweep()
+    assert deep(api) == (200, [])                                 # the server before us had it
     now = time.time()
     monkeypatch.setattr(server.time, "time", lambda: now + 3600)  # they came once, and stopped
-    sold(sq, "UNHEARD2", 1600)
+    sale("UNHEARD2", 1600)
+    assert deep(api) == (503, ["notices"])
+    fresh_server()
     server.sweep()
     assert deep(api) == (503, ["notices"])
 

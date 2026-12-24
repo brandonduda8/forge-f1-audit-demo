@@ -64,6 +64,7 @@ Environment:
   MAIL_BACKEND, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM, MAIL_REPLY_TO   see mailer.py
 """
 import hashlib
+import heapq
 import hmac
 import ipaddress
 import json
@@ -296,7 +297,7 @@ def get_order(sid):
         _remember(_not_ours, sid)            # e.g. a shop sale: don't ask Square about it for a while
         raise
     _remember(_orders_paid, sid, PAID_KEEP)
-    _saw_sale(sid, sess.get("created"))
+    _saw_sales({sid: sess.get("created") or 0})
     return sess
 
 
@@ -1613,7 +1614,7 @@ def sweep():
         rows = {x["order_id"]: x for x in pay.unfinished_orders(days=pay.REFUND_DAYS if far else pay.OWED_DAYS, info=info)}
         for sid in info["paid"]:
             _remember(_orders_paid, sid, PAID_KEEP)
-            _saw_sale(sid, info["sales"][sid])
+        _saw_sales(info["sales"])
         with _lock:
             if far:
                 _sweep["refunds"] = now
@@ -1724,17 +1725,22 @@ def _pdf_works():
         return False
 
 
-_notices = {"last": 0.0, "bad": 0.0}   # when a good payment notice from Square came last; one with a wrong signature about a paid order
-_sales = OrderedDict()                   # order_id -> when it was paid, for sales made since this server started
+_notices = {"last": 0.0, "bad": 0.0, "read": False}     # when a good payment notice from Square came last (kept in the storage too, because a
+                                         # free server is started anew many times a day); one with a wrong signature about a paid order
+_sales = {}                              # order_id -> when it was paid: the newest few
 NOTICE_LATE_S = 900                      # Square's notice about a sale should be here by then (it tries again when we don't answer)
+NOTICE_SAVE = (20, 60, 600)
 
 
-def _saw_sale(sid, paid_at):
-    if paid_at and paid_at >= STARTED:
-        with _lock:
-            _sales[sid] = paid_at
-            while len(_sales) > MAX_CACHE:
-                _sales.popitem(last=False)
+def _saw_sales(found):
+    with _lock:
+        newest = heapq.nlargest(50, {**_sales, **found}.items(), key=lambda x: x[1])
+        _sales.clear()
+        _sales.update(newest)
+
+
+def _save_notice():
+    jobs.later("notice", lambda: vault.note("notice", "last", str(int(_notices["last"]))) or True, NOTICE_SAVE, lane="store")
 
 
 def _notices_problem():
@@ -1744,6 +1750,17 @@ def _notices_problem():
     red they would have to buy something."""
     if not pay.webhook_ready():
         return ""                            # practice mode without them; with real money "settings" says it
+    if not _notices["read"]:
+        try:
+            known = vault.noted("notice", "last")
+        except vault.VaultDown:
+            return ""                        # can't tell just now
+        _notices["read"] = True
+        if known.isdecimal():
+            _notices["last"] = max(_notices["last"], float(known))
+        elif not _notices["last"]:           # a new shop, or a new storage: what was sold before now proves nothing
+            _notices["last"] = STARTED
+            _save_notice()
     with _lock:
         waited = [t for t in _sales.values() if time.time() - t > NOTICE_LATE_S]
     if _notices["bad"] > _notices["last"]:
@@ -1862,7 +1879,7 @@ def _keep_book(looks, why):
         try:
             for name, x in json.loads(vault.noted("trouble", "book") or "{}").items():
                 if name in looks and name not in _book:
-                    _book[name] = {"since": float(x["since"]), "told": bool(x["told"]), "tried": True, "times": [float(t) for t in x["times"]]}
+                    _book[name] = {"since": float(x["since"]), "told": bool(x["told"]), "tried": False, "times": [float(t) for t in x["times"]]}
             _book_read[0] = True
         except vault.VaultDown:
             pass                             # the next look tries again
@@ -1947,8 +1964,7 @@ def _read_watch():
 
 def _save_watch():
     _watch["saved"] = time.time()
-    seen, told = _watch["seen"], _watch["told"]
-    jobs.later("watch", lambda: vault.note("watch", "last", json.dumps({"seen": seen, "told": told})) or True, (0, 60), lane="store")
+    jobs.later("watch", lambda: vault.note("watch", "last", json.dumps({k: _watch[k] for k in ("seen", "told")})) or True, (0, 60), lane="store")
 
 
 def watcher_came():
@@ -2018,6 +2034,7 @@ def handle_webhook(raw, signature):
                 _notices["bad"] = time.time()
         return 401, {"ok": False}
     _notices["last"] = time.time()
+    _save_notice()
     try:
         event = json.loads(raw.decode())
     except Exception:
@@ -2169,7 +2186,7 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
         q = parse_qs(p.query)
         sid = (q.get("order_id") or q.get("orderId") or [""])[0]
         no_order = (400, {"ok": False, "error": "missing payment reference"})
-        if p.path not in ("/", "/health") or q.get("deep"):  # (the host's own plain look comes from inside, past its proxies)
+        if p.path.startswith("/api/"):           # (the host's own look at /health comes from inside, past its proxies)
             note_hops(self)
         if p.path in ("/", "/health"):
             maybe_sweep()                    # (the server's own clock does it too)

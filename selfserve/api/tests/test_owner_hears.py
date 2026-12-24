@@ -349,6 +349,15 @@ def test_a_gift_card_and_a_card_are_one_payment(sq, site, mail, api):           
     assert [x["order_id"] for x in pay.find_orders("buyer@example.com")] == [o]
 
 
+def test_two_equal_payments_are_two_refunds(sq, site, mail, api):                            # noqa: F811
+    """Square answers a repeated key with its first answer: with one key for both, the second half would never go back."""
+    o = bought(sq, "HALVES", 1450)
+    pay_part(sq, o, 1450)
+    site.up = False
+    report(api, o)
+    assert refund(api, o)[0] == 200 and all_back(sq, o) == FULL
+
+
 def test_both_payments_go_back(sq, site, mail, api):                                         # noqa: F811
     o = bought(sq, "SPLITBACK", 1000)
     other = pay_part(sq, o, 1900)
@@ -536,6 +545,23 @@ def test_an_address_is_not_given_up_while_the_server_refuses_everyone(sq, site, 
     assert marks(sq, o) is None and list(server._owed) == [o]
 
 
+def test_a_sale_is_not_marked_as_settled_before_the_owner_knows(sq, site, mail, monkeypatch):               # noqa: F811
+    o = sold(sq, "NOTYETTOLD", age=2 * 3600, email="")
+    real, tried = mailer.send, []
+    monkeypatch.setattr(mailer, "send", lambda kind, *a, **k: bool(tried.append(kind)))
+
+    def looked():
+        server._taken_up.clear()
+        server.sweep()
+        return quiet() and tried
+    assert wait_for(looked) and set(tried) == {"owner_alert"}
+    assert quiet() and marks(sq, o) is None and list(server._owed) == [o]
+    monkeypatch.setattr(mailer, "send", real)
+    server._taken_up.clear()
+    server.sweep()
+    assert wait_for(lambda: marks(sq, o) == "none") and len(owners(mail)) == 1
+
+
 @pytest.mark.parametrize("copy", ["saved", "nowhere"])
 def test_handed_over_with_no_copy_and_no_address_is_told_once(sq, site, mail, tmp_path, copy):              # noqa: F811
     """Square recorded the delivery, and the server died before the answer went out."""
@@ -655,10 +681,7 @@ def test_a_request_is_read_up_to_a_limit(web, sq):                              
     with pytest.raises(gate.TooBig):
         for _ in range(1000):
             f.readline(65536)
-    assert gate.MAX_REQUEST == 100 * 1024 and gate.READ_S <= 10 or gate.READ_S == 1.5        # (small makes it 1.5)
-    import inspect
-    import re
-    assert int(re.search(r"^READ_S = (\d+)", inspect.getsource(gate), re.M).group(1)) == 10
+    assert gate.MAX_REQUEST == 100 * 1024 and gate.READ_S == 10 and gate.WRITE_S == 60
 
 
 def test_the_default_limits_are_what_the_readme_says():

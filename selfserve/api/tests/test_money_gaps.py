@@ -66,7 +66,7 @@ def fresh_server():
         server._paid_waiting = 0
         server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
                              partial=False, read=0.0)             # tried: no sweep unless a test asks
-        server._notices.update(last=0.0, bad=0.0)
+        server._notices.update(last=0.0, bad=0.0, read=False)
         server._watch.update(seen=0.0, told=False, saved=0.0)
         server._look["next"] = time.time() + 10 ** 6              # and no look at itself either
         server._book_read[0] = False
