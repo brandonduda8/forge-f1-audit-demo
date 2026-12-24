@@ -32,6 +32,7 @@ from urllib.parse import quote, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 
+import f1_read as rd
 import f1_trust
 
 UA_TOKEN = "forge-f1-audit"         # the product token in f1_measure.UA, for robots.txt groups
@@ -75,8 +76,6 @@ KEYWORDS = [
 ]
 PAGE_EXT = {"", ".html", ".htm", ".php", ".asp", ".aspx", ".jsp", ".shtml", ".cfm"}
 SRC_RANK = {"nav": 0, "page": 1, "sitemap": 2}
-CHALLENGE_RE = re.compile(r"(just a moment|attention required|access denied|checking your browser|"
-                          r"verify you are human|are you a robot|ddos protection|security check|captcha)", re.I)
 LOC_RE = re.compile(r"<loc>\s*([^<\s]+)\s*</loc>", re.I)
 
 R_BUDGET = "the run reached its time or request limit before this page was checked"
@@ -98,8 +97,9 @@ def _clean(s, n=120):
 
 # ---------------------------------------------------------------- robots.txt (RFC 9309)
 
-def parse_robots(text):
-    """Allow/Disallow rules that apply to us: our own group if the file has one, else '*'."""
+def parse_robots(text, token=UA_TOKEN):
+    """Allow/Disallow rules that apply to one robot (us, unless told otherwise): its own group if the
+    file has one, else '*'."""
     groups, cur, in_agents = [], None, False
     for raw in (text or "")[:ROBOTS_MAX_BYTES].splitlines():
         line = raw.split("#", 1)[0].strip()
@@ -119,7 +119,7 @@ def parse_robots(text):
                 cur["rules"].append((key == "allow", val))
         else:
             in_agents = False if key != "sitemap" else in_agents
-    ours = [g for g in groups if any(a.split("/")[0] == UA_TOKEN for a in g["agents"])]
+    ours = [g for g in groups if any(a.split("/")[0] == token for a in g["agents"])]
     star = [g for g in groups if "*" in g["agents"]]
     rules = []
     for g in ours or star:
@@ -130,6 +130,18 @@ def parse_robots(text):
 def robots_sitemaps(text):
     return [line.split(":", 1)[1].strip() for line in (text or "")[:ROBOTS_MAX_BYTES].splitlines()
             if line.split(":", 1)[0].strip().lower() == "sitemap" and ":" in line]
+
+
+def header_noindex(resp):
+    """Does an X-Robots-Tag header hide the page from every robot, or from Google?"""
+    h = str((getattr(resp, "headers", None) or {}).get("X-Robots-Tag", "")).lower()
+    for part in re.split(r",(?=\s*[\w-]+\s*:)", h):
+        m = re.match(r"\s*([\w-]+)\s*:\s*(.*)$", part)
+        who, what = (m.group(1), m.group(2)) if m and m.group(1) not in ("unavailable_after", "max-snippet",
+                                                                          "max-image-preview", "max-video-preview") else ("*", part)
+        if who in ("*", "googlebot", "robots") and re.search(r"\b(noindex|none)\b", what):
+            return True
+    return False
 
 
 def norm_path(s):
@@ -195,7 +207,7 @@ def _candidate(href, base, origin):
         p = urlparse(full)
     except ValueError:                        # a malformed link ("http://[x/") is skipped, never fatal
         return None
-    if p.scheme not in ("http", "https") or (p.scheme, (p.netloc or "").lower()) != origin:
+    if p.scheme not in ("http", "https") or p.scheme != origin[0] or not _same_host((p.netloc or "").lower(), origin[1]):
         return None
     if p.query or p.params or p.username or p.password:
         return None                           # query strings: duplicates and session links
@@ -203,7 +215,7 @@ def _candidate(href, base, origin):
     ext = ("." + last.rsplit(".", 1)[-1].lower()) if "." in last else ""
     if ext not in PAGE_EXT:
         return None                           # a file, not a page
-    return urlunparse((p.scheme, p.netloc.lower(), p.path or "/", "", "", ""))
+    return urlunparse((p.scheme, origin[1], p.path or "/", "", "", ""))
 
 
 def _keyword(u):
@@ -215,9 +227,16 @@ def _keyword(u):
     return None
 
 
-def _is_contact(u):
+def _short_by_design(u):
+    """Contact, menu and location pages do their job with few words."""
     i = _keyword(u)
-    return i is not None and KEYWORDS[i][0] == "contact"
+    return KEYWORDS[i][0] if i is not None and KEYWORDS[i][0] in ("contact", "menu", "locations") else None
+
+
+def _same_host(a, b):
+    """www.example.com and example.com are one site to everyone but a computer."""
+    strip = lambda h: h[4:] if (h or "").startswith("www.") else (h or "")    # noqa: E731
+    return strip(a) == strip(b)
 
 
 def homepage_links(soup):
@@ -228,6 +247,18 @@ def homepage_links(soup):
             a.find_parent(attrs={"role": "navigation"}) is not None
         out.append((a["href"], "nav" if nav else "page"))
     return out
+
+
+def base_address(soup, url):
+    tag = soup.find("base", href=True)
+    return (_join(url, tag["href"]) if tag is not None else None) or url
+
+
+def _join(base, href):
+    try:
+        return urljoin(base, (href or "").strip())
+    except ValueError:
+        return None
 
 
 def sitemap_locs(xml_text):
@@ -288,30 +319,39 @@ def unmeasured_page(url, reason, title=""):
             "not_measured": [_nm(cid, reason) for cid, _l in CHECKS]}
 
 
+def soup_of(raw):
+    """Parse a page's bytes when nobody said how its text is encoded: valid UTF-8 is UTF-8, anything
+    else goes by the page's own <meta charset>, or the parser's best guess."""
+    try:
+        return BeautifulSoup(raw.decode("utf-8"), "lxml")
+    except UnicodeDecodeError:
+        # a cut-off last character is not a reason to guess the encoding
+        try:
+            return BeautifulSoup(raw[:-3].decode("utf-8") if len(raw) > 200 else raw, "lxml")
+        except UnicodeDecodeError:
+            return BeautifulSoup(raw, "lxml")
+
+
 def page_soup(resp):
     """Parse a page. Without a charset in Content-Type, requests decodes HTML as Latin-1, so a
     UTF-8 link like /caf\u00e9 would read as /caf\u00c3\u00a9 (wrong page, wrong robots match); the raw
-    bytes let the parser use the page's own <meta charset> instead."""
+    bytes let the page speak for itself instead."""
     ctype = str((getattr(resp, "headers", None) or {}).get("Content-Type", "")).lower()
     raw = getattr(resp, "content", None)
     if isinstance(raw, bytes) and raw and "charset=" not in ctype:
-        return BeautifulSoup(raw, "lxml")
+        return soup_of(raw)
     return BeautifulSoup(resp.text or "", "lxml")
 
 
-def _meta(soup, name):
-    for m in soup.find_all("meta"):
-        if str(m.get("name", "")).strip().lower() == name:
-            return m
-    return None
+_meta = rd.meta
 
 
 def word_count(soup):
-    body = soup.body or soup
-    body = BeautifulSoup(str(body), "lxml")
-    for t in body.find_all(["script", "style", "noscript", "template", "nav", "header", "footer", "svg"]):
-        t.decompose()
-    return len(re.findall(r"[^\W_]+", body.get_text(" ", strip=True)))
+    """Words outside the menu, header and footer. Scripts written without spaces count two characters a word."""
+    text = rd.PageText(soup.body or soup, skip=("nav", "header", "footer")).spaced
+    cjk = len(re.findall(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text))
+    text = re.sub(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]+", " ", text)
+    return len(re.findall(r"[^\W_]+", text)) + cjk // 2
 
 
 def check_content(url, resp, soup, home):
@@ -322,7 +362,7 @@ def check_content(url, resp, soup, home):
         nonlocal passed
         passed += 1
 
-    title = _clean(soup.title.get_text(" ", strip=True) if soup.title else "", 300)
+    title = _clean(rd.page_title(soup), 300)
     if not title:
         issues.append(_issue("title", "Page has no title", "MAJOR",
                              "no <title> text; Google shows a title it makes up, or the bare address"))
@@ -349,13 +389,13 @@ def check_content(url, resp, soup, home):
     else:
         ok()
 
-    h1s = soup.find_all("h1")
+    h1s = rd.main_headings(soup)
     if len(h1s) == 1:
         ok()
     elif not h1s:
         issues.append(_issue("h1", "No main heading (H1)", "MAJOR", "the page has no H1 heading"))
     else:
-        issues.append(_issue("h1", "More than one main heading (H1)", "MINOR", f"{len(h1s)} H1 headings (bar: exactly 1)"))
+        issues.append(_issue("h1", "More than one main heading (H1)", "MINOR", f"{len(h1s)} different H1 headings; one makes the page's subject clearest"))
 
     a = f1_trust.alt_text(soup)
     if not a["n_images"]:
@@ -374,14 +414,15 @@ def check_content(url, resp, soup, home):
         issues.append(_issue("lang", "Page language not set", "MINOR",
                              "no valid lang attribute on the html tag" + (f' (found "{lg["lang"]}")' if lg["lang"] else "")))
 
-    if _meta(soup, "viewport") is not None:
+    good, wrong = rd.viewport(soup)
+    if good:
         ok()
     else:
-        issues.append(_issue("viewport", "Not set up for phones (no viewport tag)", "MAJOR",
-                             "no meta viewport tag, so phones show a shrunken desktop page"))
+        issues.append(_issue("viewport", "Not set up for phones", "MAJOR", wrong))
 
-    if _is_contact(url):
-        nm.append(_nm("thin_content", "not applied to contact pages, which are short by design"))
+    short = _short_by_design(url)
+    if short:
+        nm.append(_nm("thin_content", f"not applied to {short.rstrip('s')} pages, which are short by design"))
     else:
         n = word_count(soup)
         if n >= THIN_WORDS:
@@ -392,9 +433,9 @@ def check_content(url, resp, soup, home):
 
     robots_meta = " ".join(str(m.get("content", "")) for m in soup.find_all("meta")
                            if str(m.get("name", "")).strip().lower() in ("robots", "googlebot")).lower()
-    header = str((getattr(resp, "headers", None) or {}).get("X-Robots-Tag", "")).lower()
-    if "noindex" in robots_meta or "noindex" in header or "none" in re.split(r"[\s,]+", robots_meta):
-        where = "a robots meta tag" if ("noindex" in robots_meta or "none" in robots_meta) else "the X-Robots-Tag header"
+    in_page = re.search(r"\b(noindex|none)\b", robots_meta) is not None
+    if in_page or header_noindex(resp):
+        where = "a robots meta tag" if in_page else "the X-Robots-Tag header"
         issues.append(_issue("noindex", "Hidden from search engines (noindex)", "MAJOR",
                              f"{where} tells Google not to list this page; remove it if the page should be found"))
     else:
@@ -419,7 +460,7 @@ def check_content(url, resp, soup, home):
         elif target is None:
             issues.append(_issue("canonical", "Canonical link is not a valid address", "MINOR",
                                  "the rel=canonical link is not a valid web address, so Google ignores it"))
-        elif target_host != urlparse(here).hostname:
+        elif not _same_host((target_host or "").lower(), (urlparse(here).hostname or "").lower()):
             issues.append(_issue("canonical", "Canonical link points to another site", "MAJOR",
                                  f"canonical is {target[:120]}; Google may list that address instead of this page"))
         elif page_key(target) != page_key(here):
@@ -477,9 +518,20 @@ def check_page(url, resp, home):
         page["not_measured"] = [_nm(cid, f"not a web page ({ctype.split(';')[0][:40]})") for cid in CONTENT_IDS]
         return page
     soup = page_soup(resp)
-    raw_title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    if CHALLENGE_RE.search(raw_title):
+    if rd.is_bot_check(soup, resp.text):
         return unmeasured_page(url, R_BOT_CHECK)
+    if rd.says_not_found(soup):
+        page["passed"] = 0
+        page["issues"] = [_issue("status", "Page says it can't be found", "CRITICAL",
+                                 f"a link to {page['path']} on your site opens a \"page not found\" page")]
+        page["not_measured"] = [_nm(cid, "the page says it can't be found, so its content was not checked")
+                                for cid in CONTENT_IDS]
+        return page
+    limited = rd.limits(soup, rd.PageText(soup.body or soup))
+    if limited:
+        page["title"] = _clean(rd.page_title(soup))
+        page["not_measured"] = [_nm(cid, limited["reason"]) for cid in CONTENT_IDS]
+        return page
     issues, passed, nm, title = check_content(url, resp, soup, home)
     page["issues"] += issues
     page["passed"] += passed
@@ -536,6 +588,9 @@ def fetch_page(req, url, cache, ua, rules, origin):
                 not robots_allowed(rules, urlparse(final).path or "/"):
             return None, R_ROBOTS_FINAL, False
         return r, None, False
+    silent = getattr(req, "silent", None) or {}
+    if url in silent:                        # it did not answer a moment ago: don't make it wait again
+        return None, f"the page could not be opened: {silent[url]}", False
     history, cur = [], url
     for _hop in range(MAX_HOPS + 1):
         if history:
@@ -586,9 +641,12 @@ def check_pages(req, home_url, home_resp, ua, cache=None, max_pages=MAX_PAGES, s
     st = state if state is not None else new_state()
     soup = page_soup(home_resp)
     md = _meta(soup, "description")
-    home = {"title": _clean(soup.title.get_text(" ", strip=True) if soup.title else "", 300),
+    home = {"title": _clean(rd.page_title(soup), 300),
             "description": _clean(md.get("content") if md else "", 400)}
     links = homepage_links(soup)
+    base = base_address(soup, home_url)
+    if base != home_url:                     # the homepage's relative links start somewhere else
+        links = [(_join(base, h) or h, src) for h, src in links]
     origin = _origin(home_url)
 
     # robots.txt: 2xx = its rules, 4xx = no rules, anything else = we don't fetch other pages

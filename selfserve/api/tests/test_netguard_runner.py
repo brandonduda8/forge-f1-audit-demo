@@ -107,7 +107,8 @@ def test_unmeasured_category_is_not_scored_zero():
     sc = pipe.score(ev)
     assert sc["categories"]["Mobile"]["score"] == 100
     assert sc["categories"]["Speed"]["score"] is None   # nothing measured: no invented 0
-    assert sc["total"] == 100 and sc["grade"] == "A"
+    assert sc["total"] is None and sc["grade"] is None   # and two answers are too few for a grade
+    assert "too few" in sc["limited"]["reason"]
 
 
 def test_sanitize_turns_caps_into_not_measured():
@@ -258,3 +259,97 @@ def test_square_price_is_clamped(monkeypatch):
     for raw, want in (("2900", 2900), ("100", 100), ("99", 2900), ("abc", 2900), ("100001", 2900)):
         monkeypatch.setenv("CHECKUP_PRICE_CENTS", raw)
         assert square_api.price_cents() == want
+
+
+# ---------------------------------------------------------------- the runner's own client and its honest answers
+
+def test_client_counts_every_request_from_every_thread(monkeypatch):
+    import threading
+    monkeypatch.setenv("SELFSERVE_TEST_ALLOW_LOOPBACK", "1")
+    netguard.install()
+    srv, base = serve_site("example-roofing")
+    c = runner._Client(12, 30)
+    out = []
+
+    def one():
+        try:
+            r = c.open(base + "/index.html", headers={}, timeout=5)
+            out.append(r.status_code)
+            r.close()
+        except netguard.BudgetExceeded:
+            out.append("budget")
+    ts = [threading.Thread(target=one) for _ in range(30)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    srv.shutdown()
+    assert c.count == 12 == len(srv.seen) and out.count(200) == 12 and out.count("budget") == 18
+
+
+def test_client_open_goes_through_the_guard(monkeypatch):
+    monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
+    netguard.install()
+    c = runner._Client(5, 20)
+    for url in ("http://127.0.0.1/", "http://169.254.169.254/latest/", "http://10.0.0.1/"):
+        with pytest.raises(netguard.Blocked):
+            c.open(url)
+    assert c.session.trust_env is False
+
+
+def test_a_picture_or_link_on_a_private_address_is_never_asked_for():
+    import http.server
+    from helpers import serve
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):
+            self.server.seen.append((self.command, self.path))
+            body = (b"<html lang=en><head><title>x</title></head><body><h1>Hello there</h1><img src='http://169.254.169.254/latest/meta-data/a.png' alt=x>"
+                    b"<a href='http://10.0.0.8/admin'>in</a><a href='/hop'>hop</a></body></html>")
+            self.send_response(302 if self.path == "/hop" else 200)
+            if self.path == "/hop":
+                self.send_header("Location", "http://192.168.0.1/router")
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+    srv, base = serve(H)
+    res = run_runner("full", base + "/")
+    srv.shutdown()
+    nm = {n["id"]: n["reason"] for n in res["report"]["not_measured"]}
+    assert res["ok"] and "not a public web address" in nm["1.5"] and "not a public web address" in nm["6.6"]
+    assert "169.254" not in json.dumps(res["report"]["findings"])
+
+
+@pytest.mark.parametrize("problem,title", [("expired", "certificate"), ("refused", "https")])
+def test_site_whose_https_fails_is_checked_over_http_and_told_so(monkeypatch, problem, title):
+    import f1_measure
+    real, asked = f1_measure.measure, []
+    srv, base = serve_site("example-roofing")
+    monkeypatch.setenv("SELFSERVE_TEST_ALLOW_LOOPBACK", "1")
+
+    def measure(name, url, outdir, light=False):
+        asked.append(url)
+        if url.startswith("https://"):
+            f1_measure.requests.https_failed = problem
+            return {"fatal": "homepage unreachable", "checks": {}}
+        return real(name, url, outdir, light=light)
+    monkeypatch.setattr(f1_measure, "measure", measure)
+    monkeypatch.setattr(f1_measure, "requests", f1_measure.requests)
+    monkeypatch.setattr(runner, "MEM_LIMIT_BYTES", runner.resource.RLIM_INFINITY)       # this is the test process itself
+    res = runner.run("light", base.replace("http://", "https://") + "/")
+    srv.shutdown()
+    assert [u.split(":")[0] for u in asked] == ["https", "http"] and res["ok"] and res["url"].startswith("http://")
+    assert title in res["top"][0]["title"].lower()
+
+
+def test_no_grade_reaches_every_output():
+    import audit_pipeline as pipe
+    ev = {"final_url": "https://x.example/", "limited": {"code": "javascript", "reason": "this page is drawn by JavaScript"},
+          "checks": {"2.1": {"value": True, "method": "m"}, "4.1": {"value": None, "status": "NOT_MEASURED", "method": "m", "note": "drawn by JavaScript"}}}
+    sc = pipe.score(ev)
+    rep = runner.structured(ev, sc, pipe)
+    assert sc["grade"] is None and all(c["score"] is None for c in rep["categories"]) and rep["findings"] == []
+    md = pipe.build_report("x.example", "https://x.example/", ev, sc, "2026-12-24", "x.example", variant="selfserve")
+    assert "NO GRADE THIS TIME" in md and "None" not in md

@@ -43,7 +43,7 @@ def _has_text(v):
     return bool(v and str(v).strip())
 
 
-HIDDEN_STYLE = re.compile(r"(display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
+HIDDEN_STYLE = re.compile(r"(display\s*:\s*none|visibility\s*:\s*hidden|(?:left|top)\s*:\s*-\d{4,}px)", re.I)
 
 
 def _hidden(tag):
@@ -67,7 +67,8 @@ def alt_text(soup):
             if not _hidden(i) and not _tiny(i)
             and str(i.get("role", "")).lower() not in ("presentation", "none")]
     missing = [i.get("src", "")[:100] for i in imgs
-               if i.get("alt") is None and not _has_text(i.get("aria-label")) and not _has_text(i.get("aria-labelledby"))]
+               if i.get("alt") is None and not _has_text(i.get("aria-label")) and not _has_text(i.get("aria-labelledby"))
+               and not _has_text(i.get("title"))]
     return {"n_images": len(imgs), "missing_alt": len(missing), "examples": missing[:3]}
 
 
@@ -77,8 +78,8 @@ def field_labels(soup):
     for f in soup.find_all(["input", "select", "textarea"]):
         if f.name == "input" and (f.get("type") or "text").lower() in FIELD_SKIP_TYPES:
             continue
-        if _hidden(f):
-            continue                          # honeypot fields hidden from people
+        if _hidden(f) or str(f.get("tabindex", "")).strip() == "-1" or "recaptcha" in str(f.get("name", "")).lower():
+            continue                          # spam traps and captcha boxes nobody is meant to fill in
         fields += 1
         ok = ((f.get("id") and f.get("id") in label_for)
               or f.find_parent("label") is not None
@@ -179,7 +180,8 @@ def contrast(soup):
         st = _style(tag)
         fg = parse_color(st.get("color"))
         bg = parse_color(st.get("background-color") or st.get("background") or "")   # images, gradients: None
-        if fg is None or bg is None or not tag.get_text(strip=True):
+        # only words that sit directly in this element are sure to be shown in its colours
+        if fg is None or bg is None or not any(str(s).strip() for s in tag.find_all(string=True, recursive=False)):
             continue
         ratio = round(contrast_ratio(fg, bg), 2)
         need = 3.0 if _large(tag, st) else 4.5
@@ -205,8 +207,13 @@ def hsts(resp, final):
     return {"https": final.startswith("https://"), "present": bool(v), "max_age": int(m.group(1)) if m else None}
 
 
-def other_headers(resp):
+def other_headers(resp, soup=None):
     h = header_map(resp)
+    for m in (soup.find_all("meta") if soup is not None else []):          # two of them also work from inside the page
+        if str(m.get("http-equiv", "")).lower() == "content-security-policy" and _has_text(m.get("content")):
+            h.setdefault("content-security-policy", re.sub(r"frame-ancestors[^;]*", "", str(m["content"]), flags=re.I) or "x")
+        if str(m.get("name", "")).lower() == "referrer" and _has_text(m.get("content")):
+            h.setdefault("referrer-policy", str(m["content"]))
     present = [k for k in OTHER_HEADERS if h.get(k, "").strip()]
     csp = h.get("content-security-policy", "")
     if "x-frame-options" not in present and re.search(r"frame-ancestors", csp, re.I):
@@ -252,18 +259,22 @@ def _looks_like_file(ans):
     return (st == 200 and ctype and ctype not in ("text/html", "application/xhtml+xml") and length != 0)
 
 
-def exposed_files(requests_mod, final):
+def exposed_files(requests_mod, final, net=None):
     """One HEAD per path, redirects not followed, body never downloaded, plus one HEAD to a random
     address that can't exist. "Answers as a file" = 200, a declared non-HTML type, not empty, and
     not what the site answers for any address (catch-all servers and gateways answer everything)."""
     out, unknown = [], []
+    paths = [p for p in EXPOSED_PATHS if net is None or net.allowed(urljoin(final, p))]
+    if not paths:
+        return {"checked": [], "exposed": [], "unknown": list(EXPOSED_PATHS), "robots": True}
+    unknown += [p for p in EXPOSED_PATHS if p not in paths]
     control = _probe(requests_mod, urljoin(final, "/apex-checkup-" + secrets.token_hex(8) + ".env"))
     if control is None or control[0] in (405, 501):
         return {"checked": [], "exposed": [], "unknown": list(EXPOSED_PATHS)}
     catch_all = _looks_like_file(control)
-    for path in EXPOSED_PATHS:
+    for path in paths:
         ans = _probe(requests_mod, urljoin(final, path))
-        if ans is None or ans[0] in (405, 501):
+        if ans is None or ans[0] in (405, 429, 501) or ans[0] >= 500:
             unknown.append(path)                     # failed, or the server won't answer HEAD: can't tell
         elif _looks_like_file(ans):
             if catch_all and ans[1] == control[1]:
@@ -298,17 +309,37 @@ def _txt(name, deadline):
 
 
 SECOND_LEVEL = {"co", "com", "org", "net", "ac", "gov", "edu", "ltd", "plc", "me", "sch", "nhs", "or", "ne", "go"}
+SECOND_LEVEL_MORE = {"au": {"asn", "id"}, "nz": {"govt", "geek", "gen", "kiwi", "maori", "school", "iwi"}, "za": {"web", "law", "nom"},
+                     "in": {"firm", "gen", "ind"}, "mx": {"gob"}, "uk": {"police"}, "jp": {"ad", "ed", "gr", "lg"}, "kr": {"re", "pe"},
+                     "br": {"art", "adv", "eng", "med", "ind", "blog"}, "ar": {"gob", "tur"}}
+# website builders and hosts that lend out an address under their own name
+LANDLORDS = ("wixsite.com", "wixstudio.com", "squarespace.com", "square.site", "weebly.com", "wordpress.com", "myshopify.com",
+             "godaddysites.com", "business.site", "blogspot.com", "sites.google.com", "github.io", "gitlab.io", "netlify.app", "vercel.app",
+             "pages.dev", "webflow.io", "web.app", "firebaseapp.com", "herokuapp.com", "onrender.com", "jimdosite.com", "mystrikingly.com",
+             "carrd.co", "azurewebsites.net", "yolasite.com", "bigcartel.com", "webnode.page", "ueniweb.com", "durable.co", "duckdns.org",
+             "framer.website", "framer.app", "notion.site", "cloudfront.net", "amazonaws.com", "hubspotpagebuilder.com")
+
+
+def landlord(host):
+    """The website builder an address belongs to (joes.wixsite.com -> wixsite.com), or None."""
+    h = (host or "").lower().rstrip(".")
+    return next((x for x in LANDLORDS if h == x or h.endswith("." + x)), None)
+
+
+def org_domain(domain):
+    """The name the owner registered: www.shop.smith.co.uk -> smith.co.uk (a rough rule, no suffix list)."""
+    parts = domain.split(".")
+    keep = 2
+    if len(parts) >= 3 and len(parts[-1]) == 2 and (parts[-2] in SECOND_LEVEL or parts[-2] in SECOND_LEVEL_MORE.get(parts[-1], ())
+                                                    or (parts[-1] == "us" and len(parts[-2]) == 2)):
+        keep = 3
+    return ".".join(parts[-keep:])
 
 
 def parent_domain(domain):
-    """shop.example.com -> example.com; never a public suffix like co.uk (a rough rule, no suffix list)."""
-    parts = domain.split(".")
-    if len(parts) < 3:
-        return None
-    parent = parts[1:]
-    if len(parent) == 2 and len(parent[1]) == 2 and parent[0] in SECOND_LEVEL:
-        return None                                  # smith.co.uk: the parent is co.uk
-    return ".".join(parent)
+    """shop.example.com -> example.com; None when the domain is already the registered name or a public suffix."""
+    org = org_domain(domain)
+    return org if org != domain else None
 
 
 def spf(domain, deadline):
@@ -319,10 +350,10 @@ def spf(domain, deadline):
         st, recs = _txt(name, deadline)
         if st == "error":
             return None
-        found = [r for r in recs if r.lower().startswith("v=spf1")]
+        found = [r for r in recs if re.match(r"v=spf1(\s|$)", r.strip(), re.I)]
         if found:
-            pol = found[0].split()[-1].lower() if found[0].split() else ""
-            return {"domain": name, "count": len(found), "all": pol if pol.endswith("all") else None}
+            pol = [w for w in found[0].lower().split() if re.fullmatch(r"[+?~-]?all", w)]
+            return {"domain": name, "count": len(found), "all": pol[-1] if pol else None}
     return {"domain": domain, "count": 0, "all": None}
 
 
@@ -359,7 +390,7 @@ def dkim(domain, deadline):
 
 # ---------------------------------------------------------------- wiring
 
-def add_checks(put, C, resp, soup, url, final, light, requests_mod):
+def add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
     """Write rows 7.x and 8.x through f1_measure's put().
 
     Runs after every graded row, so it must never use up the run's time: the probes only start
@@ -369,13 +400,13 @@ def add_checks(put, C, resp, soup, url, final, light, requests_mod):
     events = getattr(requests_mod, "events", None)
     mark = len(events) if isinstance(events, list) else None
     try:
-        _add_checks(put, C, resp, soup, url, final, light, requests_mod)
+        _add_checks(put, C, resp, soup, url, final, light, requests_mod, net)
     finally:
         if mark is not None:
             del events[mark:]
 
 
-def _add_checks(put, C, resp, soup, url, final, light, requests_mod):
+def _add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
     a = alt_text(soup)
     put("7.1", a if a["n_images"] else None, "img tags without an alt attribute (alt=\"\" counts as decorative)",
         "" if a["n_images"] else "no images on the homepage")
@@ -393,7 +424,7 @@ def _add_checks(put, C, resp, soup, url, final, light, requests_mod):
     put("8.1", hsts(resp, final) if final.startswith("https://") else None,
         "Strict-Transport-Security header on the homepage response",
         "" if final.startswith("https://") else "the site isn't on HTTPS (see 3.7)")
-    put("8.2", other_headers(resp), "CSP, X-Content-Type-Options, X-Frame-Options (or CSP frame-ancestors), "
+    put("8.2", other_headers(resp, soup), "CSP, X-Content-Type-Options, X-Frame-Options (or CSP frame-ancestors), "
         "Referrer-Policy on the homepage response")
     cert = ((C.get("3.7") or {}).get("value") or {}).get("cert")
     exp = None if light else cert_expiry(cert)
@@ -406,15 +437,18 @@ def _add_checks(put, C, resp, soup, url, final, light, requests_mod):
         put("8.4", None, "one HEAD request each to /.env and /.git/HEAD (files never downloaded)",
             "the run reached its time limit before this check")
     else:
-        ex = exposed_files(requests_mod, final)
+        ex = exposed_files(requests_mod, final, net)
         put("8.4", ex if ex["checked"] else None,
             "one HEAD request each to /.env and /.git/HEAD, redirects not followed (files never downloaded)",
-            "" if ex["checked"] else "the server would not answer these requests")
+            "" if ex["checked"] else "your robots.txt asks robots to stay out" if ex.get("robots") else
+            "the server would not answer these requests")
 
-    domain = mail_domain(urlparse(url).hostname)
-    if not domain:
+    host = urlparse(url).hostname
+    domain, lent = mail_domain(host), landlord(host)
+    if not domain or lent:
         for cid in ("8.5", "8.6", "8.7"):
-            put(cid, None, "DNS TXT lookup", "the site address is not a domain name")
+            put(cid, None, "DNS TXT lookup", f"the site uses an address lent by {lent}, so your email comes from another name" if lent
+                else "the site address is not a domain name")
         return
     deadline = time.monotonic() + DNS_BUDGET_S
     if left is not None:

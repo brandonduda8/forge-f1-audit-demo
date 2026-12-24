@@ -35,7 +35,10 @@ def test_images():
 
 def test_blocking_resources():
     assert s("1.7", {"sync_scripts": 0, "blocking_stylesheets": 0})["score"] == 1
-    assert s("1.7", {"sync_scripts": 0, "blocking_stylesheets": 1})["score"] == 0
+    # one script and a few style files are what an ordinary site has
+    assert s("1.7", {"sync_scripts": 1, "blocking_stylesheets": 6})["score"] == 1
+    assert s("1.7", {"sync_scripts": 2, "blocking_stylesheets": 1})["score"] == 0.5
+    assert s("1.7", {"sync_scripts": 4, "blocking_stylesheets": 0})["score"] == 0
 
 
 def test_boolean_checks():
@@ -47,17 +50,17 @@ def test_boolean_checks():
 
 
 @pytest.mark.parametrize("title,want", [
-    ("", 0), ("Home", 0.5), ("Short title", 0.5), ("x" * 30, 1), ("x" * 60, 1), ("x" * 61, 0.5)])
+    ("", 0), ("Home", 0.5), ("Short title", 0.5), ("x" * 30, 1), ("x" * 60, 1), ("x" * 65, 1), ("x" * 66, 0.5)])
 def test_title(title, want):
     assert s("3.1", {"title": title, "len": len(title)})["score"] == want
 
 
-@pytest.mark.parametrize("n,want", [(0, 0), (50, 0.5), (119, 0.5), (120, 1), (160, 1), (161, 0.5)])
+@pytest.mark.parametrize("n,want", [(0, 0), (49, 0.5), (50, 1), (120, 1), (160, 1), (161, 0.5)])
 def test_meta_description(n, want):
     assert s("3.2", {"description": "d" * n, "len": n})["score"] == want
 
 
-@pytest.mark.parametrize("n,want", [(0, 0), (1, 1), (2, 0)])
+@pytest.mark.parametrize("n,want", [(0, 0), (1, 1), (2, 0.5)])
 def test_h1(n, want):
     assert s("3.3", {"h1_count": n, "h1s": []})["score"] == want
 
@@ -70,14 +73,15 @@ def test_schema():
 
 def test_https():
     assert s("3.7", {"https": True, "cert": {"valid": True}})["score"] == 1
-    assert s("3.7", {"https": True, "cert": {"valid": False}})["score"] == 0.5
+    assert s("3.7", {"https": True, "cert": {"valid": False}})["score"] is None      # only our second look failed
     assert s("3.7", {"https": False, "cert": None})["score"] == 0
 
 
 def test_robots_sitemap():
     assert s("3.8", {"robots": 200, "sitemap_xml": 200})["score"] == 1
     assert s("3.8", {"robots": 200, "sitemap_xml": 404})["score"] == 0.5
-    assert s("3.8", {"robots": None, "sitemap_xml": 404})["score"] == 0
+    assert s("3.8", {"robots": 404, "sitemap_xml": 200})["score"] == 1            # robots.txt is optional
+    assert s("3.8", {"robots": None, "sitemap_xml": 404})["score"] is None         # it may name another sitemap
 
 
 def test_forms():
@@ -108,7 +112,7 @@ def test_hours_area():
 
 
 def test_stock_photos_and_broken_links():
-    assert s("6.3", {"n_images": 2, "with_alt": 1, "known_stock_urls": []})["score"] == 1
+    assert s("6.3", {"n_images": 2, "with_alt": 1, "known_stock_urls": []})["score"] is None    # can't be proven from code
     assert s("6.3", {"n_images": 2, "with_alt": 1, "known_stock_urls": ["x"]})["score"] == 0
     assert s("6.6", {"checked": 3, "broken": []})["score"] == 1
     assert s("6.6", {"checked": 3, "broken": [{"url": "u", "status": 404}]})["score"] == 0
@@ -132,7 +136,7 @@ def test_categories_weights_sum_to_100():
 def test_category_average_excludes_unscored():
     res = ap.score({"checks": {
         "1.1": {"value": 100}, "1.6": {"value": {"n_images": 0}},
-        "1.7": {"value": {"sync_scripts": 1, "blocking_stylesheets": 0}}}})
+        "1.7": {"value": {"sync_scripts": 5, "blocking_stylesheets": 0}}}})
     speed = res["categories"]["Speed"]
     assert speed["score"] == 50  # (1 + 0) / 2; 1.6 excluded, 1.5 missing
     assert set(speed["excluded"]) == {"1.5", "1.6"}
@@ -185,7 +189,7 @@ def test_report_from_fixture(fake_web, tmp_path):
     assert f"## YOUR SCORE: {sc['total']}/100 -- Grade {sc['grade']}" in md
     assert "**Prepared for: Acme Plumbing | acme-plumbing.test | Audited 2026-11-05**" in md
     # failing checks appear as findings, ranked CRITICAL before MAJOR before MINOR
-    assert "Broken links found" in md and "Oversized or legacy-format images" in md
+    assert "Broken links or missing files" in md and "Oversized images" in md
     assert md.index("-- MAJOR") < md.index("-- MINOR")
     for cid, label, _ in ap.NOT_MEASURED:
         assert f"- {cid} {label}" in md

@@ -45,15 +45,18 @@ def test_every_check_records_method_and_timestamp(acme):
 
 def test_speed_checks(acme):
     _, C, _, _ = acme
-    assert C["1.1"]["value"] == 420 and C["1.1"]["note"] == "pass<600ms"
+    assert C["1.1"]["value"] == 420 and C["1.1"]["note"] == "timed once"
     v = C["1.5"]["value"]
-    assert v["n_resources"] == 6  # 2 img + 2 same-origin scripts + 2 stylesheets
+    # 3 pictures + 3 scripts + 1 stylesheet, wherever they are hosted; the print-only one isn't downloaded
+    assert v["n_resources"] == 7
     assert v["resource_bytes_known"] == 120000 + 700000 + 50000 + 10000 + 20000
     assert v["est_total_bytes"] == v["html_bytes"] + v["resource_bytes_known"]
     six = C["1.6"]["value"]
-    assert six["n_images"] == 2  # third-party shutterstock image is not HEAD-checked
+    assert six["n_images"] == 3
+    # the two on other hosts did not answer in this test: their size is unknown, and that is remembered
+    assert C["1.5"]["facts"]["unknown"] == 2 and C["1.6"]["facts"]["unknown"] == 1
     assert [i["url"] for i in six["images_over_500k"]] == [ACME + "/img/hero.jpg"]
-    assert six["nonmodern"] == [ACME + "/img/hero.jpg"]
+    assert six["nonmodern"] == [ACME + "/img/hero.jpg", "https://images.shutterstock.com/stock-plumber.jpg"]
     # app.js + third-party widget.js lack async/defer; print.css has media=print
     assert C["1.7"]["value"] == {"sync_scripts": 2, "blocking_stylesheets": 1}
 
@@ -86,14 +89,8 @@ def test_contact_path_checks(acme):
                                     ACME + "/contact", ACME + "/old-page"]
     assert cta["pages_with_cta"] == [ACME + "/", ACME + "/services", ACME + "/contact"]
     flow = C["4.4"]["value"]
-    # Quirk (documented, not fixed here): the 4.4 contact-link regex matches
-    # "book" inside "facebook", so Facebook profile/share links are counted as
-    # contact links. Only the first link is walked, so steps_to_send is unaffected.
-    assert flow == {"steps_to_send": 2,
-                    "contact_links": [ACME + "/contact",
-                                      "https://www.facebook.com/acmeplumbingtest",
-                                      "https://www.facebook.com/sharer/sharer.php?u=acme"],
-                    "form_or_tel_on_target": True}
+    # "book" inside "facebook" does not make a Facebook link a contact link
+    assert flow == {"steps_to_send": 2, "contact_links": [ACME + "/contact"], "form_or_tel_on_target": True}
     assert C["4.5"]["value"] is True
     assert C["4.6"]["value"] == {"hours_stated": True, "service_area_stated": True}
 
@@ -117,7 +114,9 @@ def test_only_fixture_urls_are_requested(acme):
     assert web.calls, "transport was not used"
     # f1_trust also requests one random, never-existing ".env" path as a control
     # for its exposed-file check; that is the only URL outside the fixture routes.
-    extra = [url for _, url in web.calls if url not in routes]
+    # The page's files on other hosts are asked for their size only.
+    extra = [url for _, url in web.calls if url not in routes
+             and url not in ("https://images.shutterstock.com/stock-plumber.jpg", "https://cdn.thirdparty.test/widget.js")]
     assert all(re.fullmatch(re.escape(ACME) + r"/apex-checkup-[0-9a-f]{16}\.env", u) for u in extra), extra
     assert len(set(extra)) <= 1
 
@@ -133,7 +132,7 @@ def test_recorded_example_com(fake_web, tmp_path):
     assert C["3.3"]["value"] == {"h1_count": 0, "h1s": []}
     assert C["3.4"]["value"] == []
     assert C["1.5"]["value"]["n_resources"] == 1  # /s.js; data: icon skipped
-    assert C["1.7"]["value"] == {"sync_scripts": 1, "blocking_stylesheets": 0}
+    assert C["1.7"]["value"] == {"sync_scripts": 0, "blocking_stylesheets": 0}   # a script at the end of the page blocks nothing
     assert C["4.2"]["value"] == {"n_forms": 0, "forms": []}
     assert C["4.4"]["value"]["steps_to_send"] == "unverifiable"
     assert C["6.4"]["value"] == {}

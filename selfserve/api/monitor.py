@@ -43,6 +43,7 @@ import square_api as pay  # noqa: E402
 import store as store_mod  # noqa: E402
 
 RESCAN_AFTER_S = 25 * 24 * 3600
+GIVE_UP_S = 40 * 24 * 3600         # a monitored site without a result for this long is the owner's to look at
 PAUSE_BETWEEN_S = 2.0
 _run_lock = threading.Lock()
 
@@ -231,6 +232,11 @@ def _run(run_checkup, now, st, on_result):
             res = {"ok": False}
         if not res.get("ok") or res.get("score") is None:
             counts["not_checked"] += 1
+            waited = at - (last or created or at)
+            if waited > GIVE_UP_S:      # they pay every month and get nothing
+                mailer.alert("a monthly check keeps failing", "", f"Website: {_host(website)}",
+                             f"No result for {int(waited // 86400)} days. The subscriber still pays every month: write to them, "
+                             "or cancel and refund the subscription in your Square Dashboard.", about=oid)
             continue
         scanned_before = True
         if on_result:                                     # hand it over first: it may be refused
