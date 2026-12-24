@@ -147,9 +147,10 @@ def test_free_check_bad_input(stack):
 
 
 def test_free_check_rate_limited_per_ip(stack):
-    # LIMIT_FREE_PER_IP=4 and three checks already ran in the tests above
-    codes = [jcall(stack["base"], "/api/check", {"url": "nope"})[0] for _ in range(2)]
-    assert codes[-1] == 429
+    # LIMIT_FREE_PER_IP=4; the tests above already ran some checks. A mistyped address takes none of them
+    assert jcall(stack["base"], "/api/check", {"url": "nope"})[0] == 400
+    codes = [jcall(stack["base"], "/api/check", {"url": "nosuchsite.invalid"})[0] for _ in range(5)]
+    assert codes[-1] == 429 and jcall(stack["base"], "/api/check", {"url": "nope"})[0] == 400
 
 
 def test_checkout_makes_square_link_without_card_data(stack):
