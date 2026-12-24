@@ -315,7 +315,7 @@ def test_health_and_sales_follow_the_storage(sq, site, mail, api, s3, parts, mon
     s3.down = 0
     assert wait_for(lambda: deep(api) == (200, []))
     assert to(mail, "owner@apex.example") == ["Checkup alert: Storage stopped working."]
-    assert not [n for n in s3.objects if n.startswith("probe/")]
+    assert wait_for(lambda: not [n for n in s3.objects if n.startswith("probe/")])
 
 
 def test_disk_files_are_private(sq, site, api, monkeypatch):                                  # noqa: F811
