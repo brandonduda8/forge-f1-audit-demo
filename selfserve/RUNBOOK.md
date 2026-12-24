@@ -48,8 +48,9 @@ You need your GitHub, Render, Square, mail and storage sign-ins. Nothing else.
    - `SQUARE_MONITOR_PLAN_VARIATION_ID`: only if you sold Monthly Monitoring. If you don't have the id any more, make the plan again (`SQUARE-KIT.md`, step 4, with
      `--production`). Existing subscribers keep the plan they have.
    - `TRUSTED_PROXY_HOPS`: measure it again (`LAUNCH.md`, step 3). Nothing is sold until it is set.
-3. If the API's address changed: change it in Square's webhook subscription too, and check that `SQUARE_WEBHOOK_URL` and `SQUARE_WEBHOOK_SIGNATURE_KEY` in Render are what
-   Square shows now. In GitHub, set the secrets `APEX_API_BASE` and `APEX_ADMIN_TOKEN` again, and `APEX_SITE_ORIGIN` if the website's address changed.
+3. In GitHub, set the secret `APEX_ADMIN_TOKEN` again: it has to be the new `ADMIN_TOKEN`. Compare the two addresses with the old ones. If the API's changed, change it in
+   Square's webhook subscription and in the secret `APEX_API_BASE` too; if the website's changed, in the secret `APEX_SITE_ORIGIN`. In any case `SQUARE_WEBHOOK_URL` and
+   `SQUARE_WEBHOOK_SIGNATURE_KEY` in Render must be what Square shows for that subscription now.
 4. Open `/health?deep=1`: `"ok": true`, and **no** note "Practice mode". Then open the website, type an address above the plans and press **Buy the Website Checkup**: Square's page
    should open and say $29.00. Close it without paying.
 5. The server asks Square at once who paid in the last 35 days and is still owed something (180 days for refunds), and
