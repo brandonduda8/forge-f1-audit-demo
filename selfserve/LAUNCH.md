@@ -30,7 +30,7 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
    `MONITOR_PRICE_CENTS` ($29) every month, and `doctor` checks it matches Render. Square's subscription checkout
    documents one price per plan, so keep `MONITOR_FIRST_CENTS` equal to it unless a sandbox test shows an
    intro price works. The monitoring plan appears on the site only after this and after step 5's emails are on.
-3. Add the webhook subscription (four events) and put its signature key and URL into Render.
+3. Add the webhook subscription (five events) and put its signature key and URL into Render.
 
 ## 4. Test it yourself in the sandbox (about 15 min)
 1. Open the site. Run the free check on any public site.

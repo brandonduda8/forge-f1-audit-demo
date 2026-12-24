@@ -75,7 +75,13 @@ step, and only while buyer emails are switched on (the buyer needs a copy of the
 
 If you change a monitoring price later, or a plan's shape no longer matches your settings (one price vs. an intro
 price), `doctor` shows a FAIL line. Run `create-monitor-plan --force` to make a plan at the new prices, then paste
-the new variation id into Render. Existing subscribers stay on the old plan.
+the new variation id into Render. Existing subscribers stay on the old plan, at the price they signed up for. They
+keep their dashboard, monthly re-check and cancel button, also if you take monitoring off sale by clearing the
+variation id. The kit recognises its own plans by their name in your Square catalog, so don't rename or delete
+"Apex Forge Monthly Monitoring" plans while anyone is still subscribed.
+
+You can change the one-time prices whenever you like. Each order remembers the price it asked for, so someone who
+paid the old price keeps their report.
 
 Other commands:
 
@@ -94,6 +100,7 @@ In the Developer Console, under **Webhooks**, choose **Add subscription** (sandb
   - `payment.updated`
   - `subscription.created`
   - `subscription.updated`
+  - `refund.updated` (so a refund that fails later is made again)
 
 Save the subscription, then copy its **Signature key**. In Render, add two settings:
 
@@ -116,7 +123,7 @@ When sandbox works, do the same steps with **Production** selected in the Develo
 3. Run `python3 selfserve/api/square_cli.py create-monitor-plan --production`. The command asks you to type `yes`,
    because this creates a real plan. Paste the new variation id into Render. Sandbox and production ids are
    different, so the sandbox variation id won't work in production.
-4. Add the production webhook subscription with the same four events. Put its signature key into Render.
+4. Add the production webhook subscription with the same five events. Put its signature key into Render.
 5. Run `doctor` until there are no FAIL lines.
 
 ## How it works (short)
@@ -130,7 +137,17 @@ When sandbox works, do the same steps with **Production** selected in the Develo
 - The kit ties each subscription to its checkout order by customer and payment time (within 30 minutes).
   If that's ambiguous (one buyer paid for two monitoring checkouts within 30 minutes of each other), it ties neither,
   rather than guess. Once tied, the pair is saved on the order and never re-guessed.
-- What has to survive a wiped disk is saved on the Square order itself: report delivered, report-ready email sent,
+- A buyer gets the report or the refund, never both. Before the report is shown, "delivered" is written on the Square
+  order; before a refund is sent, "refund started" is. Square accepts only the first of the two, even if two copies of
+  the server are running. A report that was built but never opened doesn't count as delivered.
+- If Square turns a refund down, no money moved and the buyer can try again. If Square accepts a refund and reports
+  days later that it failed, the server makes a new one by itself, up to three times.
+- Three cases need you, and the buyer is told to write in: an order you closed by hand in the Dashboard, a monthly plan
+  that can't be tied to its payment (item 2 below), and a refund Square keeps turning down. Refund those in the Dashboard.
+- Part of a payment sent back from the Square Dashboard (a goodwill refund) doesn't take the report away. A full
+  refund does.
+- What has to survive a wiped disk is saved on the Square order itself: the price asked, report delivered or refund
+  started, report-ready email sent,
   the paired subscription, and the monitoring state (when the last monthly check was sent, the month, and which checks
   were failing or not measured). Square keeps at most 255 characters per value, so a very long list of failing checks
   is shortened, and the kit marks it as shortened.
@@ -160,4 +177,15 @@ I checked these against Square's developer docs and forum answers from Square st
 10. **Where the first month is charged.** Square's docs say the checkout "charges the buyer's card on file for the first priced subscription phase", but not whether that payment lands on the link's order or on a subscription invoice of its own. The kit expects it on the link's order. If it isn't there, the kit accepts the subscription's **first invoice** instead (GET /v2/invoices/{id}: the oldest id in the subscription's `invoice_ids`), but only when the subscription is current, the pairing is unambiguous, the invoice names that subscription, your location and that customer, its status is PAID (or since refunded), and its order's payment is COMPLETED for at least the first-month price. Anything else is refused. For an order with no payment of its own, "payment time" for pairing falls back to when Square last updated the order, which is also unconfirmed.
 11. **"Charged through" isn't "paid".** Square describes `charged_through_date` as the date through which the subscriber has been invoiced. An emailed invoice that's still unpaid may already move it forward, so "current" can include a subscription whose latest invoice isn't paid yet. Subscriptions with a card on file (what the checkout sets up) are charged straight away, so this should be rare.
 12. **Customer search by email.** `find_monitor_orders` uses SearchCustomers with an exact email filter. The docs don't say whether that match ignores capital letters, so the kit searches the address as typed and in lower case. A profile saved with different capitals might still be missed.
-13. **Order metadata limits.** Square allows up to 10 metadata entries per order, keys up to 60 characters and values up to 255. The kit uses at most 7 keys and keeps the monitoring state under 255 characters.
+13. **Order metadata limits.** Square allows up to 10 metadata entries per order, keys up to 60 characters and values up to 255. The kit uses at most 8 keys and keeps the monitoring state under 255 characters.
+14. **Paid orders stay open.** The kit can only write "delivered" and "refund started" on an order Square still allows
+    updates to. Square's reference says a COMPLETED order can't be updated, and Square staff said in August 2026 that a
+    payment link's order stays OPEN after it's paid. If you close an order by hand in the Dashboard, the buyer still
+    gets the report, but refunding that order is then yours to do by hand. **First sandbox test:** after a test
+    purchase, check that the order's metadata shows `apex_report_delivered` and still shows `website`. If it can't be
+    written, buyers wait two minutes for a finished report.
+15. **Refund states.** The kit reads each refund's status, because the docs don't say whether `refunded_money` counts a
+    refund that's still PENDING. PENDING counts as refunded. REJECTED and FAILED don't.
+16. **Bank transfers.** Square's docs say ACH bank transfer is on by default for eligible one-time links, and takes days
+    to clear. The buyer then sees "your payment is still being processed" until it does. If you want every report to be
+    instant, switch bank transfers off in your Square Dashboard's payment settings.

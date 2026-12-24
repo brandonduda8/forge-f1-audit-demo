@@ -97,8 +97,17 @@ class FakePay:
     def _state(self, oid):
         return dict(self.state.get(oid) or {"last": None, "month": None, "failing": [], "not_measured": []})
 
-    def mark_delivered(self, paid):
+    def claim_delivery(self, paid):
         self.orders[paid["order_id"]]["delivered"] = True
+        return "ok"
+
+    def order_of_payment(self, pid):
+        return next((o for o in self.orders if o.endswith(pid[3:])), "")
+
+    def claim_refund(self, paid):
+        return "taken" if self.orders[paid["order_id"]].get("delivered") else "ok"
+
+    def release_refund(self, paid):
         return True
 
     def set_monitor_state(self, paid, *, last, month, failing, not_measured):
@@ -145,7 +154,7 @@ class FakePay:
     def subscription_for_order(self, paid):
         return dict(self.sub) if paid.get("plan") == "monitor" else None
 
-    def cancel_subscription(self, sid):
+    def cancel_subscription(self, sid, pinned=""):
         if self.cancel_fails:
             raise square_api.SquareUnavailable("down")
         self.events.append("cancel")
@@ -178,7 +187,7 @@ class FakePay:
         return None, None
 
     def install(self, monkeypatch):
-        for name in ("get_paid_order", "mark_delivered", "create_checkout", "public_plans",
+        for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "create_checkout", "public_plans",
                      "subscription_for_order", "cancel_subscription", "monitored_sites", "sales_summary",
                      "verify_webhook", "event_kind", "set_monitor_state", "mark_ready_mailed", "plan_info",
                      "refund", "find_orders", "find_monitor_orders"):
@@ -190,9 +199,10 @@ def _quick(monkeypatch):
     """No 2-second pauses between monitored sites in tests; fresh in-memory server marks."""
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
     with server._lock:
-        for d in (server._refunded, server._not_ours, server._ready_sent):
+        for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses):
             d.clear()
         server._paid_waiting = 0
+    server.jobs.clear()
     yield
 
 
@@ -244,7 +254,7 @@ def api(monkeypatch, db, fake):
     monkeypatch.setattr(server, "_run_runner", lambda mode, url: fake_run(mode, url))
     srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
     srv.daemon_threads = True
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
     yield {"base": "http://127.0.0.1:%d" % srv.server_address[1], "runs": runs, "fake": fake, "db": db}
     srv.shutdown()
     srv.server_close()
@@ -1007,7 +1017,8 @@ def test_refund_of_monitor_order_refused_when_cancel_fails(api, monkeypatch):
     # no subscription found: refused too (a refund must never leave the renewal running)
     api["fake"].cancel_fails = False
     monkeypatch.setattr(square_api, "subscription_for_order", lambda paid: None)
-    assert call(api["base"], "/api/refund", {"order_id": OID_MON})[0] == 503 and api["fake"].refunds == []
+    code, _, body = call(api["base"], "/api/refund", {"order_id": OID_MON})
+    assert code == 409 and "by hand" in body["error"] and api["fake"].refunds == []   # a way on, not "try again"
     # an already-cancelled subscription: the refund goes ahead without cancelling twice
     monkeypatch.setattr(square_api, "subscription_for_order",
                         lambda paid: dict(api["fake"].sub, canceled_date="2026-02-01"))

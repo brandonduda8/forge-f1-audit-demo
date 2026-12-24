@@ -56,9 +56,9 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - Webhook: `x-square-hmacsha256-signature` is checked (HMAC-SHA256 of notification URL + raw body, constant-time
   compare) before anything is read. A good event only starts building the report early; the report itself still
   re-checks the payment with Square.
-- Refunds: only when the paid run could not reach the site; one idempotency key per order. Refund and delivery
-  state live on Square (payment `refunded_money`; order metadata `apex_report_delivered`), so a restart can't
-  reopen a refund for a delivered report, and a refunded link stops working.
+- Refunds: only when the paid run could not check the site. Report or refund, never both: the first of the two is
+  written on the Square order (`apex_report_delivered`) before anything goes out, so neither a restart nor a second
+  server can give the other. A refunded link stops working. Each refund has its own idempotency key, kept for retries.
 - Free checks and paid reports have separate one-at-a-time worker pools; parallel loads of one report share one run.
 - `POST /api/find` (email + website) emails a lost report link to the address that paid. A link opens the report and
   can cancel a subscription, so it is never shown on the page, and the answer never says whether anything was found.

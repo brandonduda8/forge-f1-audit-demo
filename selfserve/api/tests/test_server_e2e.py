@@ -111,7 +111,7 @@ def stack():
                 break
         except Exception:
             time.sleep(0.1)
-    yield {"base": base, "sq": sq, "plumb": plumb_url, "roof": roof_url}
+    yield {"base": base, "sq": sq, "plumb": plumb_url, "roof": roof_url, "plumb_seen": plumb.seen}
     proc.terminate()
     out, err = proc.communicate(timeout=10)
     # order ids and the token must never be written to the server log
@@ -160,7 +160,8 @@ def test_checkout_makes_square_link_without_card_data(stack):
     sent = sq.links[-1]
     order = sent["order"]
     assert order["location_id"] == LOC
-    assert order["metadata"] == {"apex": "apex-checkup-v1", "website": stack["plumb"] + "/"}  # normalized
+    assert order["metadata"] == {"apex": "apex-checkup-v1", "website": stack["plumb"] + "/",  # normalized
+                                 "price_cents": "2900"}
     assert order["line_items"][0]["base_price_money"] == {"amount": 2900, "currency": "USD"}
     assert sent["checkout_options"]["redirect_url"] == ORIGIN + "/report.html"
     assert sent["idempotency_key"] and not any(k in json.dumps(sent) for k in ("card_number", "cvv", "source_id"))
@@ -196,13 +197,21 @@ def test_signed_payment_webhook_builds_report_before_buyer_lands(stack):
     assert not [u for u in sq.order_puts if u[0] == oid]
     sq.pay(oid, email="owner@plumb.example")                               # buyer pays on Square
     t0 = time.time()
+    stack["plumb_before"] = stack["plumb_seen"].count(("GET", "/"))
     code, _, body = hook(stack["base"], paid_event(oid))
     assert code == 200 and time.time() - t0 < 3                            # answers Square at once
-    for _ in range(240):                                                   # report runs in the background
-        if [u for u in sq.order_puts if u[0] == oid]:
+    home = ("GET", "/")
+    seen = stack["plumb_seen"]
+    n = seen.count(home)
+    for _ in range(100):                                                   # report runs in the background
+        if seen.count(home) > n or n > stack["plumb_before"]:
             break
-        time.sleep(0.5)
-    assert [u for u in sq.order_puts if u[0] == oid], "webhook did not start the report"
+        time.sleep(0.1)
+    assert not [u for u in sq.order_puts if u[0] == oid]                   # built, but not handed over yet
+    code, _, body = jcall(stack["base"], "/api/report?orderId=" + oid)     # Square's own redirect parameter
+    assert code == 200 and body["ok"]
+    assert [b["order"]["metadata"]["apex_report_delivered"] for o, b in sq.order_puts if o == oid] == ["1"]
+    assert seen.count(home) == stack["plumb_before"] + 1                    # the buyer waited for that run, no second one
     t0 = time.time()
     code, _, body = jcall(stack["base"], "/api/report?orderId=" + oid)     # Square's own redirect parameter
     assert code == 200 and body["ok"] and time.time() - t0 < 3             # already built
@@ -229,7 +238,7 @@ def test_paid_report_end_to_end(stack):
     assert "attachment" in h["Content-Disposition"]
     # delivery is recorded on the Square order itself, so it survives a restart
     puts = [b for o, b in sq.order_puts if o == GOOD]
-    assert len(puts) == 1 and puts[0]["order"]["metadata"] == {"apex_report_delivered": "1"}
+    assert len(puts) == 1 and puts[0]["order"]["metadata"]["apex_report_delivered"] == "1"
     assert puts[0]["order"]["version"] == 3
 
 
@@ -271,7 +280,7 @@ def test_unreachable_site_offers_and_issues_one_refund(stack):
     assert len(sq.refunds) == 1                                            # the second click saw it refunded
     r = sq.refunds[0]
     assert r["payment_id"] == "PAY" + DOWN[-20:] and r["amount_money"] == {"amount": 2900, "currency": "USD"}
-    assert r["idempotency_key"] == ("apex-refund-" + DOWN)[:45]
+    assert r["idempotency_key"].startswith("apex-refund-") and len(r["idempotency_key"]) <= 45
     assert {h for h in sq.headers_seen} == {("Bearer " + TOKEN, "2025-01-23")}
     # once refunded (Square says so), the report link stops working
     code, _, body = jcall(stack["base"], "/api/report?order_id=" + DOWN)

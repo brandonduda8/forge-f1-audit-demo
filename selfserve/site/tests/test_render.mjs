@@ -289,6 +289,19 @@ test("report page: 402 shows the server's reason, or a payment message", async (
   assert.equal(d.getElementById("report-status").textContent, "We couldn't find a completed payment for this link.");
 });
 
+test("report page: trouble always comes with a way to reach a person", async () => {
+  for (const [status, refundable] of [[422, true], [422, false], [503, undefined], [402, undefined]]) {
+    mockFetch({ "/api/report?": { status, body: { ok: false, error: "Trouble. Write to us.", refundable } } });
+    const d = page(["report-status", "report-root"]);
+    const w = win("?order_id=" + SID); w.APEX_CONFIG = Object.assign({}, w.APEX_CONFIG, { supportEmail: "help@apex.example" });
+    R.init(d, w);
+    await tick();
+    const html = serialize(d.getElementById("report-root"));
+    assert.ok(html.includes('href="mailto:help@apex.example"'), "status " + status);
+    assert.equal(html.includes("Refund me automatically"), refundable === true, "refund button for " + status);
+  }
+});
+
 test("report page: 422 refundable offers retry and automatic refund", async () => {
   mockFetch({ "/api/report?": [{ status: 422, body: { ok: false, error: EVIL, refundable: true } }, { status: 200, body: REPORT }],
     "/api/refund": { status: 200, body: { ok: true, status: "pending" } } });

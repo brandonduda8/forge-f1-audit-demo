@@ -1,5 +1,6 @@
 """Local test servers: fixture websites and a fake Square API (loopback only)."""
 import http.server
+import io
 import json
 import os
 import threading
@@ -75,7 +76,7 @@ def serve(handler):
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     srv.daemon_threads = True
     srv.seen = []              # (method, path) of every request, for tests
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
@@ -96,7 +97,13 @@ class FakeSquare:
     UpdateOrder behaves like Square's: the version must match (else VERSION_MISMATCH), an
     idempotency key reused with the same body replays the first answer and with a different
     body is refused (IDEMPOTENCY_KEY_REUSED), and metadata holds at most 10 keys of <= 60
-    chars with values of <= 255 chars. fail_paths = {path prefix: status} makes any matching
+    chars with values of <= 255 chars. A paid payment-link order stays OPEN (Square staff, Aug 2026)
+    and an order that is COMPLETED or CANCELED refuses UpdateOrder, as Square's reference says.
+    A refund that is REJECTED or FAILED returns no money, and one refund key used for two different
+    refunds is refused. Metadata is replaced as a whole on update: the docs don't say whether Square
+    merges it, so this is the harsher guess. decline_refunds = True answers refunds with a plain 400.
+    lose_answers = [("PUT", path prefix), ...]: that request is carried out once, but its answer
+    never arrives (a 504). fail_paths = {path prefix: status} makes any matching
     request answer that status (e.g. 500). Loopback only; never talks to Square."""
 
     def __init__(self, page_size=4, refund_status="PENDING", token=None):
@@ -119,11 +126,14 @@ class FakeSquare:
                            "country": "US"}]
         self.page_size, self.refund_status, self.token = page_size, refund_status, token
         self.fail_order_put = False
+        self.decline_refunds = False
+        self.lose_answers = []
         self.fail_paths = {}       # path prefix -> HTTP status to answer (5xx tests)
         self.invoices = {}
         self.customer_searches = []
         self._order_put_keys = {}  # idempotency key -> (body json, response)
         self._refund_by_key = {}
+        self.refund_rows = {}      # refund id -> refund (GetPaymentRefund)
         self._n = 0
         fake = self
 
@@ -132,6 +142,14 @@ class FakeSquare:
                 pass
 
             def _send(self, code, obj):
+                for lost in fake.lose_answers:
+                    if code == 200 and self.command == lost[0] and self.path.startswith(lost[1]):
+                        fake.lose_answers.remove(lost)
+                        code, obj = 504, {"errors": [{"category": "API_ERROR", "code": "GATEWAY_TIMEOUT"}]}
+                        break
+                self._write(code, obj)
+
+            def _write(self, code, obj):
                 b = json.dumps(obj).encode()
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
@@ -185,6 +203,9 @@ class FakeSquare:
                 if path.startswith("/v2/payments/"):
                     p = fake.payments.get(tail)
                     return self._send(200, {"payment": p}) if p else self._missing()
+                if path.startswith("/v2/refunds/"):
+                    x = fake.refund_rows.get(tail)
+                    return self._send(200, {"refund": x}) if x else self._missing()
                 if path.startswith("/v2/catalog/object/"):
                     o = fake.catalog.get(tail)
                     return self._send(200, {"object": o}) if o else self._missing()
@@ -217,7 +238,7 @@ class FakeSquare:
                     o = fake.orders.get(oid)
                     if not o:
                         return self._missing()
-                    if fake.fail_order_put:
+                    if fake.fail_order_put or o.get("state") in ("COMPLETED", "CANCELED"):
                         return self._bad("BAD_REQUEST", "order can't be updated")
                     key = body.get("idempotency_key") or ""
                     raw = json.dumps(body, sort_keys=True)
@@ -229,8 +250,7 @@ class FakeSquare:
                     upd = body.get("order") or {}
                     if upd.get("version") != o["version"]:
                         return self._bad("VERSION_MISMATCH")
-                    meta = dict(o.get("metadata") or {})
-                    meta.update(upd.get("metadata") or {})
+                    meta = dict(upd.get("metadata") or {})
                     if len(meta) > 10 or any(len(k) > 60 or not all(c.isalnum() or c in "_-" for c in k)
                                              or not isinstance(v, str) or len(v) > 255
                                              for k, v in meta.items()):
@@ -355,20 +375,76 @@ class FakeSquare:
                 key = body.get("idempotency_key")
                 fake.refunds.append(body)
                 if key in fake._refund_by_key:
-                    return self._send(200, {"refund": fake._refund_by_key[key]})
+                    asked, first = fake._refund_by_key[key]
+                    if asked != (body.get("payment_id"), (body.get("amount_money") or {}).get("amount")):
+                        return self._bad("IDEMPOTENCY_KEY_REUSED")
+                    return self._send(200, {"refund": first})
+                if fake.decline_refunds:
+                    return self._bad("REFUND_DECLINED")
                 p = fake.payments.get(body.get("payment_id"))
                 if not p:
                     return self._missing()
-                if p.get("refund_ids"):
+                money = dict(body.get("amount_money") or {})
+                if fake.live_refunds(p) + int(money.get("amount") or 0) > p["amount_money"]["amount"]:
                     return self._bad("REFUND_AMOUNT_INVALID")
-                r = {"id": "R%d" % len(fake._refund_by_key), "status": fake.refund_status,
-                     "payment_id": p["id"], "amount_money": body.get("amount_money")}
-                fake._refund_by_key[key] = r
-                p["refund_ids"] = [r["id"]]
-                p["refunded_money"] = dict(body.get("amount_money") or {})
+                r = fake.add_refund(p, money, fake.refund_status)
+                fake._refund_by_key[key] = ((p["id"], money.get("amount")), dict(r))    # the first answer, for ever
                 return self._send(200, {"refund": r})
 
+        class Direct(H):
+            """One request without a socket (see direct)."""
+            def __init__(self, method, path, body):
+                self.command, self.path, self.answer = method, path, None
+                raw = json.dumps(body).encode() if body is not None else b""
+                self.rfile = io.BytesIO(raw)
+                self.headers = {"Content-Length": str(len(raw)), "Authorization": "Bearer " + (fake.token or "")}
+
+            def _write(self, code, obj):
+                self.answer = code, json.loads(json.dumps(obj))
+
+        self._direct = Direct
         self.srv, self.base = serve(H)
+
+    def direct(self, method, path, body=None):
+        """What square_api._request does, minus the network: for tests that need thousands of calls."""
+        import square_api
+        h = self._direct(method, path, body)
+        getattr(h, "do_" + method)()
+        code, out = h.answer
+        if code >= 500 or code == 429:
+            raise square_api.SquareUnavailable(f"Square answered {code}")
+        return code, out
+
+    def add_refund(self, payment, money, status):
+        self._n += 1
+        r = {"id": "RFND%016d" % self._n, "status": status, "payment_id": payment["id"], "amount_money": money}
+        self.refund_rows[r["id"]] = r
+        payment.setdefault("refund_ids", []).append(r["id"])
+        self._total_refunds(payment)
+        return r
+
+    def _total_refunds(self, payment):
+        """refunded_money holds money that really went back; a PENDING refund isn't in it yet."""
+        rows = [self.refund_rows[i] for i in payment.get("refund_ids") or []]
+        done = sum(r["amount_money"]["amount"] for r in rows if r["status"] == "COMPLETED")
+        payment.pop("refunded_money", None)
+        if done:
+            payment["refunded_money"] = {"amount": done, "currency": "USD"}
+
+    def live_refunds(self, payment):
+        """Cents refunded or on their way back."""
+        return sum(self.refund_rows[i]["amount_money"]["amount"] for i in payment.get("refund_ids") or []
+                   if self.refund_rows[i]["status"] not in ("REJECTED", "FAILED"))
+
+    def settle_refund(self, order_id, status):
+        """Square finished with the order's newest refund: COMPLETED or FAILED."""
+        p = self.payments["PAY" + order_id[-20:]]
+        self.refund_rows[p["refund_ids"][-1]]["status"] = status
+        self._total_refunds(p)
+
+    def refund_part(self, order_id, cents):
+        """The owner sends some money back from the Square Dashboard."""
+        return self.add_refund(self.payments["PAY" + order_id[-20:]], {"amount": cents, "currency": "USD"}, "COMPLETED")
 
     def _search_orders(self, body):
         locs = body.get("location_ids") or []
@@ -426,12 +502,11 @@ class FakeSquare:
             self.payments[pid]["customer_id"] = customer_id
             o["customer_id"] = customer_id
         if refund_cents:
-            self.payments[pid]["refunded_money"] = {"amount": refund_cents, "currency": currency}
-            self.payments[pid]["refund_ids"] = ["RF" + pid]
+            self.add_refund(self.payments[pid], {"amount": refund_cents, "currency": currency}, "COMPLETED")
         o["tenders"] = [{"id": "T" + pid, "payment_id": pid, "type": "CARD"}]
         if paid:
-            o["state"] = "COMPLETED"
-            o["closed_at"] = o["updated_at"] = _iso(ts)
+            o["state"] = "OPEN"            # a payment-link order never moves to COMPLETED by itself
+            o["updated_at"] = _iso(ts)
         return pid
 
     def bump_version(self, order_id):
