@@ -304,8 +304,9 @@ def test_twenty_orders_nothing_helps_cannot_keep_the_rest_waiting(sq, site, mail
     turns = []
     monkeypatch.setattr(server, "start_prewarm", lambda o, background: turns.append(o))
     orders = [sold(sq, "QUEUE%02d" % n, age=4000 + 100 * n) for n in range(45)]              # 0 is the newest
-    for _ in range(3):
+    for so_far in (20, 40, 45):                                   # twenty at a time
         server.sweep()
+        assert len(turns) == so_far
         assert server._sweep["next"] <= time.time() + server.SWEEP_SOON_S                    # someone is waiting: soon again
     assert turns == orders                                        # newest first, and everyone has had a turn
     server.sweep()
@@ -377,6 +378,8 @@ def test_the_server_has_its_own_clock(sq, site, mail, monkeypatch):             
 
 def test_a_buyer_without_an_email_address_who_has_their_report_is_no_alarm(sq, site, mail, api, parts, tmp_path):     # noqa: F811,E501
     o = sold(sq, "PHONEONLY", age=3 * 3600, email="")
+    assert server.send_report_ready(o) is False                   # their report was just built, they're about to see it
+    assert quiet() and mail == [] and marks(sq, o) is None
     assert report(api, o)[0] == 200
     for _ in range(2):
         server.sweep()
@@ -530,6 +533,19 @@ def test_a_refund_that_never_got_through_stays_on_the_list(sq, site, mail, api, 
     server._taken_up.clear()
     server.sweep()
     assert wait_for(lambda: deep(api) == (200, []))
+
+
+def test_people_waiting_for_a_report_do_not_wait_behind_slow_refunds(sq, site, mail, monkeypatch):           # noqa: F811
+    done = []
+    monkeypatch.setattr(server, "finish_refund", lambda o: done.append("refund") or True)
+    monkeypatch.setattr(server, "send_report_ready", lambda o, left: done.append("email") or True)
+    monkeypatch.setattr(server, "start_prewarm", lambda o, background: done.append("report"))
+    for n in range(3):
+        sq.orders[sold(sq, "SLOW%d" % n, age=4000 + n)]["metadata"]["apex_report_delivered"] = "0.1"
+        sold(sq, "MAILME%d" % n, age=5000 + n, delivered=True)
+        sold(sq, "QUICK%d" % n, age=7200 + n)
+    server.sweep()
+    assert done == ["report"] * 3 + ["email"] * 3 + ["refund"] * 3
 
 
 def test_a_renewal_that_cannot_be_stopped_uses_up_no_refund_attempts(sq, site, mail, api, monkeypatch):       # noqa: F811

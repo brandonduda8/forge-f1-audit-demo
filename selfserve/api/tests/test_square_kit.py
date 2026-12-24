@@ -799,6 +799,41 @@ def test_one_unreadable_order_does_not_stop_the_monthly_checks(sq, var, monkeypa
     assert [s["order_id"] for s in pay.monitored_sites()] == [oid("MONTHLY2")]
 
 
+def test_one_customer_we_cannot_read_does_not_stop_the_monthly_checks(sq, var, monkeypatch):
+    for n in (1, 2):
+        sq.add(oid("CUSTRD%d" % n), "https://c%d.example/" % n, plan="monitor", customer_id="CUSTOMERRD%d" % n, created=time.time() - 40 * DAY)
+        sq.subscribe("SUBSCRIPTRD%d" % n, "CUSTOMERRD%d" % n, variation=var, created=time.time() - 40 * DAY)
+    real = pay._customer_monitor_orders
+    monkeypatch.setattr(pay, "_customer_monitor_orders",
+                        lambda loc, cust, *a: real(loc, cust, *a) if cust != "CUSTOMERRD1" else {}["cut off"])
+    assert [s["website"] for s in pay.monitored_sites()] == ["https://c2.example/"]
+
+
+@pytest.mark.parametrize("answer", ["cut off", b"[]", b"null", b"\xff"])
+def test_an_answer_that_makes_no_sense_is_square_being_unavailable(sq, monkeypatch, answer):
+    if answer == "cut off":
+        sq.cut_paths = {"/v2/"}
+    else:
+        class Odd:
+            status = 200
+
+            def open(self, req, timeout=None):
+                return self
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                pass
+
+            def read(self):
+                return answer
+        monkeypatch.setattr(pay.urllib.request, "build_opener", lambda *a: Odd())
+    with pytest.raises(pay.SquareUnavailable):
+        pay._request("GET", "/v2/locations")
+    assert pay.ping() is False
+
+
 def test_mailed_marks_never_go_backwards(sq):
     sq.add(oid("MARKS"), "https://shop.example/")
     get = lambda: pay.get_paid_order(oid("MARKS"))                                      # noqa: E731

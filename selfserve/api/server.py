@@ -835,6 +835,7 @@ def _claim_refund(sess):
     if claim == "busy":
         return 503, {"ok": False, "error": "This refund is already being made. Reload this page in a few minutes to check."}
     if claim == "closed":                    # can't be recorded, so it can't be made safely
+        _settled(sess["order_id"])           # the owner's from here on
         by_hand("a refund has to be made by hand", sess, "The buyer asked for a refund, but this order is closed in Square.")
         return 409, {"ok": False, "error": BY_HAND_MSG}
     return None
@@ -1057,7 +1058,8 @@ def can_sell(plan):
     Square's payment notice starts the report, and our email brings the link. So with production
     Square both must work, not just be switched on, the finished report must be saved where a
     restart can't lose it, and the owner's own address must be set, to hear about trouble.
-    Practice mode (Square sandbox) needs neither, except for Monthly Monitoring, whose buyers must always get the terms and cancel link."""
+    Practice mode (Square sandbox) needs neither, except for Monthly Monitoring, whose buyers must
+    always get the terms and cancel link."""
     if not selling():
         return False
     if pay.env_name() == "production":
@@ -1439,8 +1441,8 @@ def prewarm(order_id, background=False):
     then email the buyer once that it is ready. It isn't handed over yet: only the buyer
     opening it counts as delivered. A payment that isn't an Apex order (a shop sale, a
     renewal invoice) stops at the payment check and is remembered for a while, so Square's
-    repeated events don't ask Square again and again. background: see _build. False: no report yet, try again later;
-    "checked": the same, and we really tried their website."""
+    repeated events don't ask Square again and again. background: see _build. False: no report yet,
+    try again later; "checked": the same, and we really tried their website."""
     try:
         with order_lock(order_id, timeout=REPORT_WAIT_S) as mine:
             if not mine:
@@ -1556,7 +1558,8 @@ def sweep():
         counts = {"owed": len(rows), "report": 0, "email": 0, "refund": 0}
         # whoever hasn't had a turn first, the newest of them first: twenty orders nothing helps can't keep the rest waiting
         turn = [x for x in rows.values() if now - _taken_up.get(x["order_id"], 0) > SWEEP_AGAIN_S]
-        for row in sorted(turn, key=lambda x: (_taken_up.get(x["order_id"], 0), -x["created"]))[:SWEEP_MAX]:
+        turn = sorted(turn, key=lambda x: (_taken_up.get(x["order_id"], 0), -x["created"]))[:SWEEP_MAX]
+        for row in sorted(turn, key=lambda x: ("report", "email", "refund").index(x["kind"])):     # what may take minutes last
             counts[row["kind"]] += 1
             _taken_up[row["order_id"]] = now
             try:

@@ -109,13 +109,14 @@ def test_an_answer_may_take_longer_than_a_request(web, monkeypatch):
     assert len(answer(c)) > 20_000_000
 
 
-def test_the_one_who_dawdled_longest_makes_room(web):
+def test_the_one_who_dawdled_longest_makes_room(web, monkeypatch):
+    monkeypatch.setattr(gate, "READ_S", 60)
     held = []
     for _ in range(gate.MAX_CONNECTIONS):
         held.append(dial(web, b"GET /health HTTP/1.0\r\n"))
         assert wait_for(lambda: len(web.seats) == len(held))
     new = dial(web, b"GET /health HTTP/1.0\r\n")
-    assert answer(held[0]) == b"" and len(web.seats) == gate.MAX_CONNECTIONS
+    assert answer(held[0]) == b"" and wait_for(lambda: len(web.seats) == gate.MAX_CONNECTIONS)
     for c in held[1:] + [new]:                                    # everyone else is still there
         c.sendall(b"\r\n")
         assert b" 200 " in answer(c).split(b"\r\n")[0]
@@ -257,7 +258,7 @@ def test_guessing_order_ids_never_locks_a_buyer_out(web, sq, monkeypatch, anyone
     monkeypatch.setattr(server, "GUESS_SLOT_S", 0.05)
     monkeypatch.setitem(server.LIMITS, "order-ip", (10 ** 6, 3600))
     if everyone_from == "one address":
-        done = flood(12, lambda i, k: ask_as(web, "6.6.6.6", "/api/refund", {"order_id": oid("G%dX%d" % (i, k))}))
+        done = flood(30, lambda i, k: ask_as(web, "6.6.6.6", "/api/refund", {"order_id": oid("G%dX%d" % (i, k))}))
     else:
         done = flood(12, lambda i, k: ask_as(web, "9.%d.%d.%d" % (i, k // 250, k % 250), "/api/dashboard?order_id=" + oid("G%dX%d" % (i, k))))
     try:
