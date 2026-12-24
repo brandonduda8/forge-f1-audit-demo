@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https:; form-action 'self'; base-uri 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>SPF and DMARC Email Record Check | Apex Forge</title>
-<meta name="description" content="Free check of your domain's SPF and DMARC email records, which help stop scammers sending email as your business. The full report also looks for DKIM.">
+<meta name="description" content="Free check of your domain's SPF and DMARC records. They make it harder for scammers to send fake email in your name. The full report also looks for DKIM.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:,">
 </head>
@@ -28,7 +28,7 @@
   <section class="hero" aria-labelledby="h-hero">
     <div class="wrap">
       <h1 id="h-hero">SPF and DMARC check for your business email</h1>
-      <p class="lede">Type your website and see whether your domain publishes SPF and DMARC records. These public DNS records tell other mail servers who may send email as you, and what to do with email that pretends to be you.</p>
+      <p class="lede">Anyone can try to send email in your name. Two public settings of your website name make that harder: a list of who may send your email (SPF), and a rule for fake email (DMARC). Type your website address to see if you have them.</p>
 
       <form id="check-form" class="check-form" novalidate>
         <div id="free-check">
@@ -37,7 +37,7 @@
             <input id="site-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="yourbusiness.com" required>
             <button id="check-btn" class="btn" type="submit">Run free check</button>
           </div>
-          <p class="muted small">Only check websites you own or are allowed to check. The free check makes three read-only requests to the site (the homepage, robots.txt and sitemap.xml) and public DNS lookups for your SPF and DMARC email records.</p>
+          <p class="muted small">Only check websites you own or are allowed to check. The free check opens three addresses on your website and looks up its public email settings. It never logs in, sends forms or changes anything.</p>
         </div>
       </form>
 
@@ -50,11 +50,11 @@
     <div class="wrap">
       <h2 id="h-checks">What it checks</h2>
       <ul class="checklist">
-        <li><strong>SPF</strong> — a v=spf1 TXT record on your domain, whether there is more than one (only one is allowed), and whether it ends in +all, which lets anyone send as you, or ?all, which leaves unlisted senders neutral.</li>
-        <li><strong>DMARC</strong> — a v=DMARC1 record at _dmarc on your domain, and its policy. A policy of none only monitors; quarantine or reject actually protects you.</li>
-        <li><strong>DKIM</strong> (full report) — looks up common DKIM selector names (such as google, default, selector1 and selector2).</li>
+        <li><strong>SPF, the list of who may send your email.</strong> We look for it, check that there is only one, and check that it doesn't let everyone in (+all or ?all).</li>
+        <li><strong>DMARC, the rule for fake email.</strong> We look for it and read what it asks for. A rule set to &ldquo;none&rdquo; only watches. &ldquo;Quarantine&rdquo; asks for fake email to go to spam, and &ldquo;reject&rdquo; asks for it to be turned away.</li>
+        <li><strong>DKIM, the signature on your email</strong> (full report only). We look under eight names that email providers often use.</li>
       </ul>
-      <p>The domain comes from your website address (www. is dropped). For a subdomain, the parent domain's records are checked too. Both SPF and DMARC are part of the free check, because they are public DNS lookups that never touch your site.</p>
+      <p>We use the name in your website address, without www. For an address like shop.example.com we also look at example.com. SPF and DMARC are part of the free check.</p>
     </div>
   </section>
 
@@ -62,10 +62,11 @@
     <div class="wrap">
       <h2 id="h-honest">What the results can and can't say</h2>
       <ul class="checklist">
-        <li>DKIM keys sit under a name only your email provider knows. If none of the common names answers, the report says not measured, not that DKIM is missing.</li>
-        <li>If a DNS lookup doesn't finish in time, that check is listed as not measured, never as a fail.</li>
-        <li>It doesn't send any email or test whether your messages reach inboxes.</li>
-        <li>If your business email uses a different domain from your website, the records checked are for the website's domain.</li>
+        <li>The DKIM key sits under a name that only your email provider knows. If the usual names give no answer, we say that we could not check it. We don't say that it is missing.</li>
+        <li>If a lookup doesn't finish in time, we say so. It never counts against you.</li>
+        <li>We don't send any email, and we don't test whether your messages arrive.</li>
+        <li>If your email uses another name than your website, the results are about the name of your website.</li>
+        <li>If your website uses an address lent by a site builder, such as yourname.wixsite.com, there is nothing of yours to look up.</li>
       </ul>
     </div>
   </section>
@@ -75,26 +76,26 @@
       <h2 id="h-faq">Questions</h2>
       <dl class="faq">
         <dt>What is SPF?</dt>
-        <dd>A public DNS record that lists which servers may send email for your domain. Without it, scam email can pose as you and your real email is more likely to land in spam.</dd>
+        <dd>A public list of who may send email for your website name. Without it, it is easier to send email in your name, and your own email may land in spam.</dd>
         <dt>What is DMARC?</dt>
-        <dd>A public DNS record that tells inboxes what to do with email that fails the SPF or DKIM checks: nothing (none), send it to spam (quarantine) or block it (reject).</dd>
-        <dt>Where do I add these records?</dt>
-        <dd>At whoever runs your domain's DNS, usually your domain registrar or web host. Your email provider gives you the exact values. The full report explains each fix.</dd>
+        <dd>A public rule that tells mail services what to do with fake email in your name: nothing (none), send it to spam (quarantine) or turn it away (reject).</dd>
+        <dt>Where do I add these?</dt>
+        <dd>In the domain settings (DNS) of the company where you bought your website name, or of your web host. Your email provider gives you the exact text. The full report has the steps.</dd>
         <dt>Do you read my email?</dt>
-        <dd>No. The check only reads public DNS records that anyone can look up.</dd>
+        <dd>No. We only read public settings that anyone can look up.</dd>
       </dl>
     </div>
   </section>
 
   <section aria-labelledby="h-next">
     <div class="wrap">
-      <h2 id="h-next">Try it on your site</h2>
-      <p>Run the free check at the top of this page. If you want every finding with its fix, compare the plans.</p>
+      <h2 id="h-next">Try it on your website</h2>
+      <p>Run the free check at the top of this page. If you want everything we find, with the steps to fix it, compare the plans.</p>
       <div class="btn-row">
         <a class="btn" href="#free-check">Run the free check</a>
         <a class="btn btn-secondary" href="index.html#price">Compare plans</a>
       </div>
-      <p class="muted small" data-if-plan="monitor" hidden>Want it re-checked every month? <a href="website-monitoring.html">Monthly Monitoring</a> is <span data-plan-terms="monitor">$29 a month</span>, and the full report comes with the first month. It renews monthly until you cancel online from your dashboard, and cancelling takes effect at the end of the month you've paid for.</p>
+      <p class="muted small" data-if-plan="monitor" hidden>Want it checked again every month? <a href="website-monitoring.html">Monthly Monitoring</a> is <span data-plan-terms="monitor">$29 a month</span>, and the full report comes with the first month. It renews monthly until you cancel online from your dashboard. When you cancel, it stays on until the end of the month you have paid for.</p>
     </div>
   </section>
 </main>

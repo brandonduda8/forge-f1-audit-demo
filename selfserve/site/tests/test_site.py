@@ -738,3 +738,206 @@ def test_fixtures_match_what_the_server_really_returns(tmp_path, monkeypatch):
                         "--dashboard=" + str(tmp_path / "dash.json"), "--admin=" + str(tmp_path / "admin.json")],
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == 0, p.stdout + p.stderr
+
+
+# ---------------------------------------------------------------- plain words, and claims that match the code
+
+REPO = os.path.join(SITE, "..", "..")
+SALES = ["index.html", *LANDING]
+OWNER_PAGES = SALES + ["privacy.html", "terms.html", "find.html", "dashboard.html", "report.html", "404.html"]
+# words people type into a search box to find that page; everywhere else they stay in brackets
+TOPIC = {"local-seo-website-check.html": {"SEO"}, "spf-dmarc-email-check.html": {"SPF", "DMARC", "DKIM"},
+         "ssl-certificate-check.html": {"HTTPS", "SSL"}, "website-accessibility-check.html": {"WCAG"}}
+# header names a web person looks for on the certificate page
+NAMES = {"ssl-certificate-check.html": ("Content-Security-Policy, X-Content-Type-Options, X-Frame-Options and Referrer-Policy",)}
+
+
+class Blocks(HTMLParser):
+    """The text of each block (paragraph, list item, heading...) inside <main>, as a visitor reads it."""
+    BLOCK = {"p", "li", "dt", "dd", "h1", "h2", "h3", "h4", "label", "button", "span.example-label"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open, self.main = [], None, False
+
+    def handle_starttag(self, tag, attrs):
+        self.main = self.main or tag == "main"
+        if self.main and tag in self.BLOCK:
+            self.flush()
+            self.open = ""
+
+    def handle_endtag(self, tag):
+        if tag == "main":
+            self.flush()
+            self.main = False
+        elif tag in self.BLOCK:
+            self.flush()
+
+    def handle_data(self, data):
+        if self.main and self.open is not None:
+            self.open += data
+
+    def flush(self):
+        if self.open and self.open.strip():
+            self.out.append(re.sub(r"\s+", " ", self.open).strip())
+        self.open = None
+
+
+def blocks(name):
+    b = Blocks()
+    b.feed(read(name))
+    b.flush()
+    return b.out
+
+
+def text_of(name):
+    return " ".join(blocks(name))
+
+
+def _tool(name):
+    for d in ("tests", "audit-demo", "f1-audit-product/tools", "selfserve/api"):
+        d = os.path.abspath(os.path.join(REPO, d))
+        if d not in sys.path:
+            sys.path.append(d)
+    import importlib
+    return importlib.import_module(name)
+
+
+@pytest.mark.parametrize("name", OWNER_PAGES)
+def test_pages_are_in_plain_words(name):
+    pw = _tool("plain_words")
+    bad = []
+    for t in blocks(name) + [parse(name).title or ""] + meta(name, "description"):
+        for skip in NAMES.get(name, ()):
+            t = t.replace(skip, "")
+        words = [w for w in pw.jargon(t) if w not in TOPIC.get(name, ()) and not (w == "Google" or w == "None")]
+        # the two texts a search result shows may use the words people search for
+        if words and t not in meta(name, "description"):
+            bad.append((words, t))
+        n, s = pw.longest(t)
+        if n > 30:
+            bad.append((n, s))
+        if "!" in t:
+            bad.append(("!", t))
+    for t in blocks(name):
+        if re.search(r"\u2014|\u2013| -- |\bcolour", t):
+            bad.append(("dash or spelling", t))
+    assert not bad, "\n".join(map(str, bad))
+
+
+def test_sales_pages_read_easily():
+    pw = _tool("plain_words")
+    for name in SALES:
+        long = [t for t in blocks(name) if len(pw.words(t)) >= 8]
+        g = sum(pw.grade(t) for t in long) / len(long)
+        assert g <= 8, (name, round(g, 1))
+
+
+def test_no_page_claims_what_the_checker_can_not_do():
+    banned = [r"nothing (is )?guessed", r"instead of guessing", r"\binstant", r"60[- ]seconds?", r"right away", r"page weight", r"they need a full browser", r"every one is measured",
+              r"image (sizes and )?formats", r"every problem", r"real automated measurement", r"costing (you|your website)", r"\bfull[- ]site\b", r"more (calls|customers) (from|with|in)",
+              r"rank higher", r"boost", r"improve your (ranking|sales)"]
+    for name in OWNER_PAGES + ["app.js", "report.js", "dashboard.js", "common.js"]:
+        t = text_of(name) if name.endswith(".html") else read(name)
+        for pat in banned:
+            assert not re.search(pat, t, re.I), (name, pat)
+        for m in re.finditer(r"[^.]*\bguarantee\w*[^.]*", t):                            # only the check for one, or "we don't"
+            assert re.search(r"guarantee or warranty|don't guarantee|No guarantees", m.group(0)), (name, m.group(0))
+
+
+def test_numbers_on_the_pages_come_from_the_code():
+    ap, fm, fp, ft, rn = map(_tool, ("audit_pipeline", "f1_measure", "f1_pages", "f1_trust", "runner"))
+    full, pro, light = rn.LIMITS["full"], rn.LIMITS["pro"], rn.LIMITS["light"]
+    audit, index, privacy = text_of("small-business-website-audit.html"), text_of("index.html"), text_of("privacy.html")
+    assert f"Up to {len(ap.FIXES)} automatic checks" in index and len(ap.CATEGORIES) == 6 and len(ap.SECTIONS) == 2
+    assert f"up to {fm.MAX_LINKS} links to your own pages and up to {fm.MAX_OUTSIDE} links to other websites" in audit
+    assert f"up to {full['max_resources']} files" in audit and f"up to {fm.CRAWL} of your main pages" in audit
+    for name in OWNER_PAGES:                                                             # never one number without the other
+        assert "25 links" not in text_of(name) or "8 links to other websites" in text_of(name), name
+    assert light["max_requests"] == 3
+    for name in SALES:
+        assert "The free check opens three addresses on your website" in text_of(name), name
+    for t in (index, privacy):
+        assert f"up to {full['max_requests']}" in t and f"up to {pro['max_requests']}" in t
+    for name, weight, _ids in ap.CATEGORIES:
+        assert f"{name} ({weight}%):" in audit, name
+    for t in (index, audit):
+        for name in [c[0] for c in ap.CATEGORIES] + [s[0] for s in ap.SECTIONS]:
+            assert name.lower() in t.lower(), name
+    assert rn.PRO_PAGES == fp.MAX_PAGES == 4 and len(fp.CHECKS) == 10 and "Up to 4 more of your pages" in index and "Ten basic things on each" in index
+    # the bars named on the pages are the bars the scorer uses
+    title = lambda n: ap._s_title({"title": "x" * n, "len": n}, {}, None, {})[0]          # noqa: E731
+    desc = lambda n: ap._s_description({"len": n}, {}, None, {})[0]                       # noqa: E731
+    assert (title(19), title(20), title(65), title(66)) == (0.5, 1, 1, 0.5)
+    assert (desc(49), desc(50), desc(160), desc(161)) == (0.5, 1, 1, 0.5)
+    assert "20 to 65 characters is fine" in audit and "From 20 to 65 characters" in text_of("local-seo-website-check.html")
+    assert "From 50 to 160 characters" in text_of("local-seo-website-check.html")
+    assert fm.BIG_IMAGE == 500 * 1024 and "over 500 KB" in audit
+    assert len(ft.DKIM_SELECTORS) == 8 and "eight names" in text_of("spf-dmarc-email-check.html")
+    assert len(ft.OTHER_HEADERS) == 4 and "four settings" in text_of("ssl-certificate-check.html")
+    for p in ft.EXPOSED_PATHS:
+        assert p in text_of("ssl-certificate-check.html")
+    src = read("../../audit-demo/audit_pipeline.py")
+    assert "late = share < 0.25 and d < 30" in src and "15552000" in src
+    ssl_page = text_of("ssl-certificate-check.html")
+    assert "less than 30 days and less than a quarter of its time left" in ssl_page and "at least 6 months" in ssl_page
+    monitor = _tool("monitor")
+    assert monitor.RESCAN_AFTER_S == 25 * 86400 and "at least 25 days between" in text_of("website-monitoring.html")
+
+
+def test_what_the_free_check_leaves_out_is_said():
+    fm = _tool("f1_measure")
+    assert set(fm.LIGHT_SKIPPED) == {"1.5", "1.6", "4.3", "4.4", "6.6", "8.3", "8.4", "8.7"}
+    t = text_of("small-business-website-audit.html")
+    assert "Does not weigh files, read other pages, open links, read your certificate's end date or look for private files." in t
+    assert "full report only" in text_of("spf-dmarc-email-check.html")                       # 8.7
+
+
+def test_websites_we_can_not_check_are_named_before_anyone_pays():
+    fp = _tool("f1_pages")
+    assert set(fp.LIMITS) == {"javascript", "frame", "pictures", "forward"}
+    index = text_of("index.html")
+    for words in ("Some websites can't be checked fairly", "JavaScript", "made of pictures", "inside a frame", "run it first", "not in English"):
+        assert words in index, words
+    assert "a kind of website our checker can't judge fairly" in text_of("terms.html")
+
+
+def test_fallback_prices_are_the_apis_defaults():
+    sq = _tool("square_api")
+    dollars = lambda p, k="default_cents": f"${sq.PLANS[p][k] // 100}"                      # noqa: E731
+    html = read("index.html")
+    assert re.search(r'data-plan-price="checkup"[^>]*>([^<]+)<', html).group(1) == dollars("checkup")
+    assert re.search(r'data-plan-price="pro"[^>]*>([^<]+)<', html).group(1) == dollars("pro")
+    assert dollars("monitor") == dollars("monitor", "default_first_cents")
+    for name in HTML_FILES:
+        for said in re.findall(r'data-plan-terms="monitor"[^>]*>([^<]+)<', read(name)):
+            assert said == dollars("monitor") + " a month", name
+        # no other amount of money anywhere in the pages
+        assert set(re.findall(r"\$\d[\d.,]*", text_of(name))) <= {dollars("checkup"), dollars("pro")}, name
+    assert f': "{dollars("checkup")}"' in read("common.js") and f'or "{dollars("checkup")}"' in read("build_config.py")
+
+
+def test_the_sample_finding_is_a_real_one():
+    ap = _tool("audit_pipeline")
+    sev, title, effort, fix = ap.FIXES["2.4"]
+    steps, ask = ap.split_todo(fix)
+    seen = ap._s_tel([], {"phones": ["(555) 010-0199"]}, "home", {})[1]
+    got = blocks("index.html")
+    for words in (title, seen, ap.IMPACT["2.4"], steps, f'"{ask}"', effort):
+        assert words in got, words
+    card = re.search(r'<article class="finding.*?</article>', read("index.html"), re.S).group(0)
+    assert f">{ap.SEVERITY_WORDS[sev]}</span>" in card
+
+
+def test_buyer_promises_are_all_still_there():
+    """Clearer words, the same promises."""
+    terms, privacy, index = text_of("terms.html"), text_of("privacy.html"), text_of("index.html")
+    for words in ("Your report link works for 30 days", "the report stays as it was when we made it", "You don't need to contact anyone to cancel", "Cancelling stops all future charges",
+                  "refunds you automatically", "within 7 days of a payment (including a monthly renewal)", "we refund that payment in full, no questions asked", "you won't be charged again",
+                  "The price on Square's checkout is the one that applies", "We don't send newsletters or marketing", "deleted after 30 days"):
+        assert words in terms, words
+    for words in ("We never see or store your card number", "deleted within 35 days", "until 35 days after its last check", "not your name or email", "never logs in, never submits forms and never changes anything",
+                  "No cookies", "No analytics and no tracking", "No ads, and we don't sell or share your information", "we never share your email", "No newsletters, no marketing"):
+        assert words in privacy, words
+    for words in ("refunds you", "We never see your card details", "Only check websites you own or are allowed to check"):
+        assert words in index, words

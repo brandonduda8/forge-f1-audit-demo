@@ -6,7 +6,7 @@ Converts a SAMPLE_REPORT-style markdown audit into a branded Apex Forge PDF.
 Brand: dark slate header, forge-orange accent (#E8632B), clean sans body.
 Requires: fpdf2 (pip install fpdf2).
 """
-import re, sys, html
+import re, sys, html, unicodedata
 from fpdf import FPDF
 
 ACCENT = (232, 99, 43)      # forge orange
@@ -14,8 +14,15 @@ DARK = (26, 32, 44)         # slate
 GRAY = (100, 116, 139)
 LIGHT_BG = (248, 250, 252)
 
+# characters that would end a line, or that nobody sees (direction switches, zero-width marks, control codes)
+LINE_ENDS = re.compile(r"[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+def visible(s):
+    s = LINE_ENDS.sub(" ", s).replace("\t", " ")
+    return "".join(c for c in s if c == "\n" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
+
 def sanitize(s):
-    return (s.replace("—", "--").replace("–", "-").replace("★", "*")
+    return (visible(s).replace("—", "--").replace("–", "-").replace("★", "*")
              .replace("©", "(c)").replace("→", "->").replace("≤", "<=")
              .replace("≥", ">=").replace("\u2019", "'").replace("\u201c", '"')
              .replace("\u201d", '"').replace("\u2026", "...").replace("\u2018", "'")
@@ -24,17 +31,24 @@ def sanitize(s):
              .encode("latin-1", "replace").decode("latin-1"))
 
 def md_inline(s):
-    s = sanitize(s)
-    s = html.escape(s)
-    s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
-    s = re.sub(r"\*(.+?)\*", r"<i>\1</i>", s)
-    s = re.sub(r"`(.+?)`", r"<font face='courier'>\1</font>", s)
-    s = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1", s)
-    return s
+    # The markup is read before any character is swapped for a plainer one. The other way round, a
+    # website could write bold text or a tag with look-alikes (a star that turns into "*", a
+    # "less or equal" sign that turns into "<=").
+    out = []
+    for part in re.split(r"(\*\*.+?\*\*|\*.+?\*|`.+?`|\[[^\]]+\]\([^)]+\))", visible(s)):
+        for pat, tag, more in ((r"\*\*(.+)\*\*", "<b>%s</b>", True), (r"\*(.+)\*", "<i>%s</i>", True),
+                               (r"`(.+)`", "<font face='courier'>%s</font>", False), (r"\[([^\]]+)\]\([^)]+\)", "%s", False)):
+            m = re.fullmatch(pat, part)
+            if m:
+                out.append(tag % (md_inline(m.group(1)) if more else html.escape(sanitize(m.group(1)), quote=False)))
+                break
+        else:
+            out.append(html.escape(sanitize(part), quote=False))
+    return "".join(out)
 
 def md_to_html(md):
     out, in_table, in_list = [], False, False
-    lines = md.split("\n")
+    lines = visible(md).split("\n")            # only our own line breaks start a line
     i = 0
     while i < len(lines):
         ln = lines[i].rstrip()
@@ -85,7 +99,7 @@ class Report(FPDF):
             return
         self.set_font("Helvetica", "B", 9)
         self.set_text_color(*GRAY)
-        self.cell(0, 8, "APEX FORGE  |  WEBSITE AUDIT", align="L")
+        self.cell(0, 8, "APEX FORGE  |  WEBSITE REPORT", align="L")
         self.ln(10)
     def footer(self):
         self.set_y(-15)
@@ -103,7 +117,7 @@ def cover(pdf, title_lines):
     pdf.cell(0, 12, "APEX FORGE", align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.set_font("Helvetica", "B", 28)
     pdf.set_text_color(255, 255, 255)
-    pdf.cell(0, 16, "WEBSITE AUDIT", align="C", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 16, "WEBSITE REPORT", align="C", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(8)
     pdf.set_font("Helvetica", "", 13)
     pdf.set_text_color(203, 213, 225)
@@ -112,21 +126,21 @@ def cover(pdf, title_lines):
     pdf.ln(12)
     pdf.set_font("Helvetica", "I", 10)
     pdf.set_text_color(*GRAY)
-    pdf.cell(0, 8, "Measured, not asserted.", align="C")
+    pdf.cell(0, 8, "An automatic check of your website.", align="C")
 
 def main():
     src, dst = sys.argv[1], sys.argv[2]
     md = open(src).read()
     # title lines from first heading block
     m = re.search(r"^# (.+)$", md, re.M)
-    title = m.group(1) if m else "Website Audit"
+    title = m.group(1) if m else "Website report"
     m2 = re.search(r"^\*\*Prepared for: (.+?)\*\*", md, re.M)
     prepared = m2.group(1) if m2 else ""
     pdf = Report()
     pdf.alias_nb_pages()
     pdf.set_auto_page_break(True, 20)
     pdf.set_margins(18, 15, 18)
-    cover(pdf, [title, prepared[:80]])
+    cover(pdf, [t.strip()[:80] for t in prepared.split(" | ")] if prepared else [title])
     pdf.add_page()
     pdf.set_font("Helvetica", "", 10)
     pdf.set_text_color(30, 41, 59)

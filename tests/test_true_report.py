@@ -214,7 +214,7 @@ def test_a_healthy_site_gets_no_false_alarm(trades, trade):
     assert not wrong
     assert full.raw["grade"] == "A" and "limited" not in full.raw
     assert light.raw["requests_made"] == 3 and light.raw["grade"] == "A"
-    assert [t["title"] for t in light.raw["top"]] == ["Site not served over HTTPS"]
+    assert [t["title"] for t in light.raw["top"]] == ['Browsers call your website "Not secure" (no https)']
 
 
 @pytest.mark.parametrize("trade", GOOD)
@@ -271,15 +271,15 @@ def test_javascript_page_gets_no_grade_and_says_why_up_front(mode):
     assert r.raw["ok"] and r.raw["grade"] is None and r.raw["score"] is None
     assert r.raw["limited"]["code"] == "javascript" and "JavaScript" in r.raw["limited"]["reason"]
     if mode == "light":
-        assert r.raw["requests_made"] == 3 and [t["title"] for t in r.raw["top"]] == ["Site not served over HTTPS"]
+        assert r.raw["requests_made"] == 3 and [t["title"] for t in r.raw["top"]] == ['Browsers call your website "Not secure" (no https)']
         return
     assert r.report["limited"] == r.raw["limited"]
     assert set(r.flags) == {"3.7"}                                            # true, and measured
     assert all(c["score"] is None for c in r.report["categories"])
     assert r.state("2.1") == r.state("3.1") == "pass"
     top = r.md[:900]
-    assert "NO GRADE" in top and "JavaScript" in top and "not a fault of the site" in top
-    assert "None" not in r.md and "/100 -- Grade" not in r.md
+    assert "NO GRADE" in top and "JavaScript" in top and "not a fault of the website" in top
+    assert "None" not in r.md and "out of 100" not in r.md
 
 
 def test_forwarding_to_facebook_and_stand_in_pages_are_not_graded():
@@ -358,7 +358,7 @@ def test_a_secure_address_that_does_not_work_is_a_finding_not_a_dead_end():
     r = check(site.base.replace("http://", "https://"), "light")
     site.close()
     if r.raw["ok"]:                                                           # plain http on the same port: found by the fallback
-        assert any("HTTPS" in t["title"] or "certificate" in t["title"].lower() for t in r.raw["top"])
+        assert any("https" in t["title"] or "certificate" in t["title"].lower() for t in r.raw["top"])
         assert r.raw["requests_made"] <= 3
     else:
         assert r.raw["fatal"]
@@ -367,11 +367,12 @@ def test_a_secure_address_that_does_not_work_is_a_finding_not_a_dead_end():
 # ---------------------------------------------------------------- plain words
 
 def test_what_was_seen_is_said_in_plain_words(results, trades):
-    jargon = re.compile(r"\b(regex|HEAD|JSON-LD|heuristic|null|None|True|False|TTFB|GBP|NAP)\b|tel: link|<form>|\(excluded\)")
+    from plain_words import jargon
     for r in list(results.values()) + [t[0] for t in trades.values()]:
         for f in r.report["findings"]:
             text = " ".join((f["title"], f["measured"], f["fix"], f["why"], f["effort"], f["method"]))
-            assert not jargon.search(text), text
+            assert not jargon(text), (jargon(text), text)
         for x in r.report["passed"]:
-            if x["id"][0] in "123456":
-                assert not jargon.search(x["measured"]), x
+            assert not jargon(x["measured"]), (jargon(x["measured"]), x)
+        for x in r.report["not_measured"]:
+            assert not jargon(x["reason"]), (jargon(x["reason"]), x)

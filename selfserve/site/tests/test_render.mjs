@@ -142,20 +142,20 @@ test("report renders hostile API strings as text", () => {
   assert.ok(html.includes('class="sev sev-low"'), "unknown severity falls back to low class");
   assert.ok(html.includes('class="sev sev-critical"'));
   assert.ok(html.includes('class="grade"') && html.includes(">?</span>"), "bad grade shows ?");
-  assert.ok(html.includes("Score: not measured<"), "non-numeric score says not measured");
+  assert.ok(html.includes("No grade this time<"), "a grade that isn't one is never shown as a grade");
   assert.ok(html.includes("width:100%"), "category bar is clamped to 100%");
   assert.ok(html.includes('href="https://api.example.test/api/report.pdf?order_id=ORDabcdefghijkl"'));
-  assert.ok(html.includes("Bookmark this page"));
-  assert.ok(html.includes("Top 3 fixes") && html.includes("Not measured (1)") && html.includes("What passed (1)"));
+  assert.ok(html.includes("Save this page as a bookmark"));
+  assert.ok(html.includes("Do these 3 things first") && html.includes("What we could not check (1)") && html.includes("What is already fine (1)"));
   assert.ok(html.includes("not in grade"), "section rows in the score table say they are not in the grade");
-  assert.ok(html.includes("Security and email trust<") && html.includes("Nothing in this section could be measured"));
-  assert.ok(html.includes("(40/100)"));
+  assert.ok(html.includes("Security and email trust<") && html.includes("We could check too little here this time"));
+  assert.ok(html.includes("(40 of 100)"));
 });
 
 test("report handles a missing report body", () => {
   const node = R.renderReport(doc, { ok: true, site: "example.com", score: 80, grade: "B" }, cfg, "ORDabcdefghijkl");
   const html = serialize(node);
-  assert.ok(html.includes("No failing checks were found"));
+  assert.ok(html.includes("We found nothing to fix in what we could check"));
   assert.ok(html.includes('class="grade grade-b"'));
 });
 
@@ -171,10 +171,10 @@ test("mini-check renders hostile API strings as text", () => {
   assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
   assert.ok(!html.includes("<img"));
   assert.ok(!html.includes("4th is dropped"), "only top 3 shown");
-  assert.ok(html.includes("+ 6 more issues found so far"));
+  assert.ok(html.includes("We found 6 more."));
   assert.ok(html.includes("62/100"));
-  assert.ok(html.includes("(+4 more in the full report)"));
-  assert.ok(html.includes("Security and email trust: <") && html.includes("nothing below the bar in the free check"));
+  assert.ok(html.includes("(4 more in the full report)"));
+  assert.ok(html.includes("Security and email trust: <") && html.includes("the free check found nothing to fix"));
   assert.ok(html.includes("data-buy-checked"));
   assert.ok(html.includes("We never see your card details"));
 });
@@ -186,6 +186,59 @@ test("mini-check without checkout switched on only points at the price section",
   assertNoInjectedMarkup(node);
   assert.ok(!html.includes("javascript:"));
   assert.ok(html.includes('href="#price"'));
+});
+
+test("free check of a website we can't judge: says so first, shows the little it saw, sells nothing", () => {
+  const data = { ok: true, site: "app.example", score: null, grade: null, failing: 1, passed: 3, not_measured: 30, measured_at: "2026-12-24T10:00:00Z",
+    limited: { code: "javascript", reason: "the page is put together inside the visitor's browser (JavaScript)" },
+    top: [{ severity: "MAJOR", title: "Browsers call your website \"Not secure\" (no https)" }],
+    sections: [{ name: "Accessibility", score: null, failing: 0, top: null }, { name: "Security and email trust", score: 50, failing: 2, top: { severity: "MINOR", title: EVIL } }] };
+  for (const d of [data, { ...data, limited: { code: "too_little", reason: EVIL } }, { ...data, limited: undefined }]) {
+    const node = A.renderMiniResult(doc, d, cfg);
+    const text = node.textContent, html = serialize(node);
+    assertNoInjectedMarkup(node);
+    assert.match(text, /^We can't check app\.example fairly/, "the first thing they read");
+    assert.match(text, /a limit of our checker, not a fault of your website/);
+    assert.ok(text.includes("Not secure") && text.includes("3 things were fine."), "the little we could check is shown");
+    assert.ok(!html.includes("data-buy") && !/\$\d|Compare plans|full report|out of 100|\/100|Square/.test(text), text);
+    assert.equal(node.querySelectorAll("button").length + node.querySelectorAll("a").length, 0, "nothing to buy, nowhere to go");
+    assert.ok(!/null|undefined|NaN|full browser/.test(text));
+  }
+  assert.ok(A.renderMiniResult(doc, data, cfg).textContent.includes("The reason: the page is put together inside"));
+});
+
+test("index: after such a check the website is not put in the buy box", async () => {
+  mockFetch({ "/health": { status: 200, body: {} }, "/api/check": { status: 200, body: { ok: true, site: "app.example", score: null, grade: null,
+    limited: { code: "frame", reason: "the page only shows another page inside a frame" }, top: [], failing: 0, passed: 2, not_measured: 30, sections: [] } } });
+  const d = page(["check-form", "site-url", "check-btn", "check-status", "check-result", "buy-form", "buy-url", "buy-btn", "buy-status"]);
+  A.init(d, win(""));
+  d.getElementById("site-url").value = "app.example";
+  d.getElementById("check-form").submit();
+  await tick();
+  assert.equal(d.getElementById("check-result").hidden, false);
+  assert.match(d.getElementById("check-result").textContent, /inside a frame/);
+  assert.ok(!d.getElementById("buy-url").value);
+});
+
+test("the free check never blames a missing browser, and says what the numbers mean", () => {
+  const text = A.renderMiniResult(doc, { ok: true, site: "x.example", score: 80, grade: "B", failing: 1, passed: 1, not_measured: 20, top: [{ severity: "MINOR", title: "t" }] }, cfg).textContent;
+  assert.ok(!text.includes("full browser") && text.includes("1 thing is fine.") && text.includes("no answer for 20 things"));
+});
+
+test("report: the first things are the most important, then the quickest, from every part of the report", () => {
+  const f = (id, severity, effort) => ({ id, severity, title: "T" + id, measured: "m", why: "w", effort, fix: 'Do it. Send this to your web person: "Please ' + id + '."' });
+  const list = [f("1", "MAJOR", "About 2 to 4 hours."), f("2", "MAJOR", "About 15 minutes."), f("3", "MINOR", "About 5 minutes.")];
+  const secs = [{ name: "Security and email trust", score: 0, findings: [f("4", "CRITICAL", "About 30 minutes."), f("5", "MAJOR", "About 15 minutes.")] }];
+  const node = R.renderReport(doc, { ...REPORT, report: { categories: [], findings: list, sections: secs, passed: [], not_measured: [] } }, cfg, SID);
+  const text = node.textContent;
+  const top = text.slice(text.indexOf("Do these 3 things first"), text.indexOf("Score by area"));
+  assert.ok(top.includes("T4") && top.indexOf("T4") < top.indexOf("T2") && top.indexOf("T2") < top.indexOf("T5"), top);
+  assert.ok(!top.includes("T1") && !top.includes("T3") && !top.includes("Please"), top);
+  assert.ok(text.indexOf("Your grade: C (62 out of 100)") < text.indexOf("Do these 3 things first"), "grade first");
+  assert.ok(text.includes("The basics are there, but several things need work."));
+  assert.ok(text.includes("What to doDo it.") && text.includes('Send this to your web person"Please 1."'), "the message stands on its own");
+  assert.ok(text.includes("one place") && text.includes("automatic check"));
+  assert.ok(text.includes("Urgent") && !/CRITICAL|MAJOR|MINOR/.test(text), "words an owner knows");
 });
 
 test("error messages come from text, with fallbacks", () => {
@@ -238,7 +291,7 @@ test("report page: bad or missing order id makes no request", async () => {
     R.init(d, win(search));
     await tick();
     assert.equal(calls.length, 0);
-    assert.match(d.getElementById("report-status").textContent, /missing its order reference/);
+    assert.match(d.getElementById("report-status").textContent, /This link is not complete/);
   }
 });
 
@@ -407,7 +460,7 @@ test("index: wakes server, enables Buy, runs the free check, buys the checked si
   assert.deepEqual(JSON.parse(call.body), { url: "example.com" });
   const res = d.getElementById("check-result");
   assert.equal(res.hidden, false);
-  assert.match(res.textContent, /\+ 8 more issues found so far/);
+  assert.match(res.textContent, /We found 8 more\./);
   assert.equal(d.getElementById("check-btn").disabled, false);
   assert.equal(d.getElementById("buy-url").value, "example.com");        // the price box is filled in for them
   res.querySelector("[data-buy-checked]").click();
@@ -620,15 +673,16 @@ test("mini-check on a landing page links to the home page plans", () => {
   const html = serialize(node);
   assertNoInjectedMarkup(node);
   assert.ok(html.includes('href="index.html#price"'));
-  const bad = A.renderMiniResult(doc, { ok: true, site: "x", top: [] }, cfg, { pricingHref: "javascript:alert(1)" });
+  const bad = A.renderMiniResult(doc, { ok: true, site: "x", grade: "B", top: [] }, cfg, { pricingHref: "javascript:alert(1)" });
   assert.ok(serialize(bad).includes('href="#price"'));
 });
 
 const PRO_PAGES = [
   { url: "https://roof.example/about", path: "/about", title: EVIL, passed: 7, not_measured: [],
     issues: [{ id: "p.meta", title: EVIL, severity: "MAJOR", detail: EVIL }, { id: "p.h1", title: "2 H1 elements", severity: "MINOR", detail: "found 2" }] },
-  { url: "https://roof.example/contact", path: "/contact", title: "Contact", passed: 9, issues: [], not_measured: ["broken or redirecting page"] },
-  { url: "https://roof.example/x", path: "/x", issues: [], passed: 0, not_measured: ["the time limit cut this page short"] },
+  { url: "https://roof.example/contact", path: "/contact", title: "Contact", passed: 9, issues: [], not_measured: [{ id: "status", label: "The page opens", reason: EVIL }] },
+  { url: "https://roof.example/x", path: "/x", issues: [], passed: 0,
+    not_measured: [{ id: "alt_text", label: "Picture descriptions", reason: "our checker hit its time limit" }, { id: "lang", label: "Language", reason: "our checker hit its time limit" }] },
   null, "junk",
 ];
 
@@ -638,17 +692,18 @@ test("report: Pro pages render as text, not part of the grade", () => {
   const html = serialize(node);
   assertNoInjectedMarkup(node);
   assert.ok(!html.includes("<img"));
-  assert.ok(html.includes("Pages checked (3)"));
+  assert.ok(html.includes("More pages we checked (3)"));
   assert.ok(html.includes("not part of the grade"));
   assert.ok(html.includes(">/about<") && html.includes(">/contact<"));
-  assert.ok(html.includes("Page title: &lt;img"));
-  assert.ok(html.includes("2 H1 elements") && html.includes(" — found 2"));
-  assert.ok(html.includes("7 checks passed"));
-  assert.ok(html.includes("not measured: the time limit cut this page short"));
-  assert.ok(html.includes("No problems found in what could be measured on this page."));
+  assert.ok(html.includes("Its title: &quot;&lt;img"));
+  assert.ok(html.includes("2 H1 elements") && html.includes(". found 2"));
+  assert.ok(html.includes("7 things are fine."));
+  assert.ok(html.includes("Not checked: Picture descriptions, Language. The reason: our checker hit its time limit."), "one reason, said once");
+  assert.ok(html.includes("We could not check this page.") && html.includes("We found nothing to fix here."));
+  assert.ok(!html.includes("[object Object]"));
   assert.ok(html.includes('class="sev sev-high"'), "MAJOR maps to high");
   const plain = serialize(R.renderReport(doc, REPORT, cfg, SID));
-  assert.ok(!plain.includes("Pages checked"), "no pages section for a non-Pro report");
+  assert.ok(!plain.includes("More pages we checked"), "no pages section for a non-Pro report");
 });
 
 test("report links to the order's dashboard", () => {
@@ -699,7 +754,7 @@ test("dashboard page: bad order id makes no request", async () => {
   D.init(d, win("?order_id=../x"));
   await tick();
   assert.equal(calls.length, 0);
-  assert.match(d.getElementById("dash-status").textContent, /missing its order reference/);
+  assert.match(d.getElementById("dash-status").textContent, /This link is not complete/);
 });
 
 test("dashboard page: cancel asks in the page first, then cancels and says when it ends", async () => {

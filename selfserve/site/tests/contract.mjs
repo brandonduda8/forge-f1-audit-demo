@@ -26,6 +26,7 @@ const load = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const mini = load(positional[0]);
 const rep = load(positional[1]);
 const done = [];
+assert.ok(typeof R.ASK === "string" && R.ASK.length > 10, "the mark between steps and message");
 
 const m = A.renderMiniResult(doc, mini, cfg);
 const mt = m.textContent;
@@ -45,12 +46,14 @@ assert.ok(rt.includes(rep.site), "report shows the site");
 assert.ok(rt.includes(rep.grade) && rt.includes(String(rep.score)), "report shows grade and score");
 for (const c of rep.report.categories) assert.ok(rt.includes(c.name), "category " + c.name);
 for (const f of rep.report.findings) {
-  for (const k of ["title", "measured", "fix", "effort"]) assert.ok(rt.includes(f[k]), `finding ${f.id} ${k} shown`);
+  for (const k of ["title", "measured", "effort"]) assert.ok(rt.includes(f[k]), `finding ${f.id} ${k} shown`);
+  for (const part of f.fix.split(R.ASK)) assert.ok(rt.includes(part), `finding ${f.id} fix shown`);
 }
 for (const s of rep.report.sections) {
   assert.ok(rt.includes(s.name), "section " + s.name);
   for (const f of s.findings) {
-    for (const k of ["title", "measured", "fix", "effort"]) assert.ok(rt.includes(f[k]), `section finding ${f.id} ${k} shown`);
+    for (const k of ["title", "measured", "effort"]) assert.ok(rt.includes(f[k]), `section finding ${f.id} ${k} shown`);
+    for (const part of f.fix.split(R.ASK)) assert.ok(rt.includes(part), `section finding ${f.id} fix shown`);
   }
 }
 for (const p of rep.report.passed) assert.ok(rt.includes(p.title), "passed " + p.id);
@@ -66,7 +69,7 @@ assert.equal(pdf, "https://api.example.test" + rep.pdf_url, "PDF link points at 
 assert.equal(dash, "dashboard.html?order_id=" + orderId, "report links to its dashboard");
 done.push(`report (${rep.report.findings.length} findings, ${rep.report.passed.length} passed, ${rep.report.not_measured.length} not measured)`);
 
-// Pro: report.pages = [{url, path, title, issues: [{id, title, severity, detail}], passed: int, not_measured: [str]}]
+// Pro: report.pages = [{url, path, title, issues: [{id, title, severity, detail}], passed: int, not_measured: [{id, label, reason}]}]
 if (rep.report.pages !== undefined) {
   const pages = rep.report.pages;
   assert.ok(Array.isArray(pages) && pages.length <= 4, "Pro report has at most 4 extra pages");
@@ -74,12 +77,12 @@ if (rep.report.pages !== undefined) {
     for (const k of ["url", "path"]) assert.equal(typeof pg[k], "string", `page ${k} is a string`);
     assert.ok(pg.title === null || typeof pg.title === "string", "page title is a string or null");
     assert.ok(Number.isInteger(pg.passed) && pg.passed >= 0, "page passed is a count");
-    assert.ok(Array.isArray(pg.not_measured) && pg.not_measured.every((x) => typeof x === "string"), "page not_measured is a list of strings");
+    assert.ok(Array.isArray(pg.not_measured) && pg.not_measured.every((x) => typeof x.label === "string" && typeof x.reason === "string"), "page not_measured is [{id, label, reason}]");
     assert.ok(Array.isArray(pg.issues), "page issues is a list");
     for (const it of pg.issues) for (const k of ["id", "title", "severity", "detail"]) assert.equal(typeof it[k], "string", `page issue ${k}`);
     assert.ok(rt.includes(pg.path), "page shown: " + pg.path);
-    for (const it of pg.issues) assert.ok(rt.includes(it.title) && rt.includes(it.detail), "page issue shown: " + it.title);
-    for (const n of pg.not_measured) assert.ok(rt.includes(n), "page not-measured shown: " + n);
+    for (const it of pg.issues) assert.ok(rt.includes(it.title) && it.detail.split(R.ASK).every((x) => rt.includes(x)), "page issue shown: " + it.title);
+    for (const n of pg.not_measured) assert.ok(rt.includes(n.label) && rt.includes(n.reason), "page not-checked shown: " + n.label);
   }
   done.push(`Pro pages (${pages.length})`);
 }

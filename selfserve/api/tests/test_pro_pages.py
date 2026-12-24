@@ -458,8 +458,8 @@ def test_markdown_pages_section_is_safe_and_optional():
                            pages=[page, f1_pages.unmeasured_page("https://x.example/b", f1_pages.R_BUDGET)])
     sec = md[md.index("## PAGES CHECKED"):md.index("## WHAT TO DO NEXT")]
     assert "### Page 1: /about" in sec and "### Page 2: /b" in sec
-    assert "Big deal(javascript:x) | code" in sec and "**Big**" not in sec and "`" not in sec
-    assert "Not counted as a problem" in sec and "10 passed, 0 problem(s)" in sec
+    assert '"Big deal(x) | code"' in sec and "**Big**" not in sec and "`" not in sec
+    assert "not counted as a problem" in sec and "10 fine, 0 to fix" in sec
     empty = pipe.build_report("x.example", "https://x.example/", ev, sc, "2026-11-26", "x.example",
                               variant="selfserve", pages=[], pages_note="no other pages were found")
     assert "No other pages were checked: no other pages were found." in empty

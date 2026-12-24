@@ -119,7 +119,7 @@ def test_security_headers():
     assert o["missing"] == [] and score_of("8.2", o)["score"] == 1     # frame-ancestors stands in for X-Frame-Options
     o = f1_trust.other_headers(R({"X-Content-Type-Options": "nosniff"}))
     assert len(o["missing"]) == 3 and score_of("8.2", o)["score"] == 0
-    assert "missing: content-security-policy" in score_of("8.2", o)["why"]
+    assert "Missing: 3 (content-security-policy, " in score_of("8.2", o)["why"]
 
 
 def test_certificate_expiry_judged_against_its_own_lifetime():
@@ -164,7 +164,7 @@ def test_exposed_files_uses_one_head_each_and_ignores_soft_404_pages():
     assert all(c[1] is False for c in fake.calls)                     # redirects are not followed
     assert v["exposed"] == [{"path": "/.env", "status": 200, "type": "application/octet-stream"}]
     s = score_of("8.4", v)
-    assert s["score"] == 0 and "contents not downloaded" in s["why"]
+    assert s["score"] == 0 and "did not open the contents" in s["why"]
     assert pipe.fix_for("8.4", 0)[0] == "CRITICAL"
     fake = FakeHead({".env": (404, "text/html"), ".git/HEAD": (301, "text/html")})
     assert score_of("8.4", f1_trust.exposed_files(fake, "https://x.example/"))["score"] == 1
@@ -396,7 +396,7 @@ def test_full_run_reports_both_sections_and_never_downloads_private_files(trust_
     assert "8.1" in nm and "8.3" in nm                                         # http fixture: no HTTPS
     md = res["markdown"]
     assert "## ACCESSIBILITY:" in md and "## SECURITY AND EMAIL TRUST:" in md
-    assert "Private files may be public" in md and "not in grade" in md
+    assert "Private files may be open to everyone" in md and "not in grade" in md
 
 
 def test_free_check_shows_the_top_finding_of_each_section(trust_site):
@@ -406,8 +406,8 @@ def test_free_check_shows_the_top_finding_of_each_section(trust_site):
     assert not [s for s in srv.seen if s[1] in ("/.env", "/.git/HEAD")]       # free check never probes files
     secs = {s["name"]: s for s in res["sections"]}
     assert secs["Accessibility"]["top"]["severity"] == "MAJOR" and secs["Accessibility"]["failing"] == 5
-    assert secs["Security and email trust"]["top"]["title"] == "Missing security headers"
-    assert all(t["title"] not in {"Missing security headers", "Images missing alt text"} for t in res["top"])
+    assert secs["Security and email trust"]["top"]["title"] == "Some safety settings are missing"
+    assert all(t["title"] not in {"Some safety settings are missing", "Pictures have no description for blind visitors"} for t in res["top"])
 
 
 def test_slow_private_file_probe_cannot_wipe_graded_rows(trust_site):

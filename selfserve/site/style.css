@@ -217,6 +217,7 @@ input[type="url"]:focus-visible, input[type="text"]:focus-visible, input[type="e
   padding: 10px 0; border-bottom: 1px solid var(--border);
 }
 .issues li:last-child { border-bottom: 0; }
+.ask { display: block; margin-top: 4px; }
 
 .sev {
   display: inline-block; flex: 0 0 auto;

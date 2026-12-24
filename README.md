@@ -22,19 +22,26 @@ browser ──POST /audit──▶ audit-demo/server.py ──spawns──▶ au
                      4. f1-audit-product/tools/render_pdf.py   report.md → audit.pdf
 ```
 
-- **Measured, not guessed.** Every value in a report traces to a fetch made
-  during that run. The 26 checks cover speed and weight (server response
+- **Real values only.** Every value in a report comes from a fetch made
+  during that run. The 26 graded checks cover speed and weight (server response
   time, page and image weight, render-blocking assets), mobile basics
   (viewport, tap-to-call), SEO (title, meta description, headings,
   LocalBusiness schema, Google Business Profile link, TLS certificate,
   sitemap/robots), lead capture (visible phone, contact form, calls to action,
   quote path, hours and service area) and trust signals (reviews, about/owner,
-  license and insurance, social links, guarantees, broken links).
+  license and insurance, social links, guarantees, broken links). Another 12 checks
+  (accessibility, security and email trust) get their own scores.
 - **Honest about gaps.** Checks that need a real browser render (LCP, CLS, TBT,
-  tap-target size, the mobile menu) are recorded as *Not measured* and left out
-  of the score's denominator rather than estimated.
-- **Each finding comes with a fix:** a severity (CRITICAL / MAJOR / MINOR), a
-  plain-English problem, a rough effort estimate, and what to do about it.
+  tap-target size, the mobile menu) are listed under *What we could not check*,
+  with the reason and how to look for yourself, and left out of the score. A page
+  that can't be judged from its code (drawn by JavaScript, only pictures, a frame)
+  gets no grade at all.
+- **Each finding is written for the owner:** how urgent it is (Urgent, Important or
+  Small fix), what we saw, why it matters, the steps, one message to send to
+  whoever runs the site, and a rough time. `tests/test_plain_words.py` fails on
+  unexplained jargon, long sentences and promises.
+- **A website can't write into its own report.** Text taken from the site is cleaned
+  where the Markdown is built and again in `render_pdf.py`.
 - **Web flow:** a landing page with three sample reports, a progress page that
   polls the background job, and a PDF download. `GET /health` returns 200 for
   health checks.

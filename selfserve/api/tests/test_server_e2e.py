@@ -226,7 +226,7 @@ def test_paid_report_end_to_end(stack):
     first = time.time() - t0
     assert code == 200 and body["ok"], body
     rep = body["report"]
-    assert {c["name"] for c in rep["categories"]} == {"Speed", "Mobile", "SEO basics", "Contact path", "Reviews", "Trust signals"}
+    assert {c["name"] for c in rep["categories"]} == {"Speed", "Mobile", "Basics for Google", "Easy to reach", "Reviews", "Trust"}
     assert rep["findings"] and rep["passed"] and rep["not_measured"]
     assert body["pdf_url"] == "/api/report.pdf?order_id=" + GOOD
     assert "markdown" not in body

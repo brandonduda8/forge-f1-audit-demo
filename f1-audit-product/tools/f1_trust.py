@@ -408,62 +408,62 @@ def add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
 
 def _add_checks(put, C, resp, soup, url, final, light, requests_mod, net=None):
     a = alt_text(soup)
-    put("7.1", a if a["n_images"] else None, "img tags without an alt attribute (alt=\"\" counts as decorative)",
-        "" if a["n_images"] else "no images on the homepage")
+    put("7.1", a if a["n_images"] else None, "the pictures in the homepage's code (alt attribute; an empty one marks decoration)",
+        "" if a["n_images"] else "no pictures on your homepage")
     lb = field_labels(soup)
     put("7.2", lb if lb["n_fields"] else None,
-        "form fields with no label[for], wrapping label, aria-label, aria-labelledby or title",
-        "" if lb["n_fields"] else "no form fields on the homepage")
-    put("7.3", heading_order(soup), "h1-h6 in page order; a jump of more than one level is a skip")
-    put("7.4", page_lang(soup), "lang attribute on the html tag")
+        "the form boxes in the homepage's code (label, aria-label, aria-labelledby or title)",
+        "" if lb["n_fields"] else "no form boxes on your homepage")
+    put("7.3", heading_order(soup), "the headings in the homepage's code, in order (h1 to h6)")
+    put("7.4", page_lang(soup), "the language set in the homepage's code (lang attribute)")
     ct = contrast(soup)
     put("7.5", ct if ct["n_pairs"] else None,
-        "WCAG contrast ratio for elements whose text and background colours are both set inline",
-        "" if ct["n_pairs"] else "colours come from stylesheets, so contrast needs a browser render")
+        "the colors of text where the homepage's code sets both text and background (WCAG contrast ratio)",
+        "" if ct["n_pairs"] else "your colors are set in separate design files (stylesheets), and we only see the page's own code")
 
     put("8.1", hsts(resp, final) if final.startswith("https://") else None,
-        "Strict-Transport-Security header on the homepage response",
-        "" if final.startswith("https://") else "the site isn't on HTTPS (see 3.7)")
-    put("8.2", other_headers(resp, soup), "CSP, X-Content-Type-Options, X-Frame-Options (or CSP frame-ancestors), "
-        "Referrer-Policy on the homepage response")
+        "what your homepage sends along to browsers (Strict-Transport-Security header)",
+        "" if final.startswith("https://") else "your website has no secure connection yet (https). Fix that first")
+    put("8.2", other_headers(resp, soup), "what your homepage sends along to browsers (Content-Security-Policy, X-Content-Type-Options, "
+        "X-Frame-Options or frame-ancestors, Referrer-Policy)")
     cert = ((C.get("3.7") or {}).get("value") or {}).get("cert")
     exp = None if light else cert_expiry(cert)
-    put("8.3", exp, "certificate notAfter date from a direct TLS connection",
-        "" if exp else "the certificate could not be inspected in this run")
+    put("8.3", exp, "the end date in the certificate itself, read over a direct connection (TLS)",
+        "" if exp else "your certificate could not be read")
     left = getattr(requests_mod, "deadline", None)
     if light:
-        put("8.4", None, "one HEAD request each to /.env and /.git/HEAD (files never downloaded)")
+        put("8.4", None, "two private files, each asked for once and never downloaded (/.env, /.git/HEAD)")
     elif left is not None and left - time.monotonic() < 3 * PROBE_TIMEOUT_S + 5:
-        put("8.4", None, "one HEAD request each to /.env and /.git/HEAD (files never downloaded)",
-            "the run reached its time limit before this check")
+        put("8.4", None, "two private files, each asked for once and never downloaded (/.env, /.git/HEAD)",
+            "our checker reached its time limit before this check")
     else:
         ex = exposed_files(requests_mod, final, net)
         put("8.4", ex if ex["checked"] else None,
-            "one HEAD request each to /.env and /.git/HEAD, redirects not followed (files never downloaded)",
-            "" if ex["checked"] else "your robots.txt asks robots to stay out" if ex.get("robots") else
-            "the server would not answer these requests")
+            "two private files, each asked for once and never downloaded (/.env, /.git/HEAD)",
+            "" if ex["checked"] else "a file on your website asks robots to stay out (robots.txt)" if ex.get("robots") else
+            "your website's server would not answer this question")
 
     host = urlparse(url).hostname
     domain, lent = mail_domain(host), landlord(host)
     if not domain or lent:
         for cid in ("8.5", "8.6", "8.7"):
-            put(cid, None, "DNS TXT lookup", f"the site uses an address lent by {lent}, so your email comes from another name" if lent
-                else "the site address is not a domain name")
+            put(cid, None, "your domain's public settings (DNS)", f"your website uses an address lent by {lent}, so your email comes from another name" if lent
+                else "the website address is not a domain name")
         return
     deadline = time.monotonic() + DNS_BUDGET_S
     if left is not None:
         deadline = min(deadline, left - 5)
     s = spf(domain, deadline)
-    put("8.5", s, f"DNS TXT lookup for {domain} (v=spf1)", "" if s else "the DNS lookup did not complete")
+    put("8.5", s, f"the public settings of {domain} (DNS TXT record, v=spf1)", "" if s else "the lookup of your domain's public settings did not finish (DNS)")
     d = dmarc(domain, deadline)
-    put("8.6", d, f"DNS TXT lookup for _dmarc.{domain} (v=DMARC1)", "" if d else "the DNS lookup did not complete")
+    put("8.6", d, f"the public settings of {domain} (DNS TXT record at _dmarc, v=DMARC1)", "" if d else "the lookup of your domain's public settings did not finish (DNS)")
     if light:
-        put("8.7", None, "DNS TXT lookups for common DKIM selectors")
+        put("8.7", None, "the usual places in your domain's public settings (DNS, DKIM selectors)")
         return
     k = dkim(domain, deadline)
     if k["found"]:
-        put("8.7", k, f"DNS TXT lookup for {k['selector']}._domainkey.{domain}")
+        put("8.7", k, f"the public settings of {domain} (DNS TXT record at {k['selector']}._domainkey)")
     else:
-        put("8.7", None, f"DNS TXT lookups for {len(DKIM_SELECTORS)} common DKIM selector names on {domain}",
-            "DKIM keys sit under a name only your email provider knows, and none of the common names answered; "
-            "that is not proof DKIM is missing")
+        put("8.7", None, f"{len(DKIM_SELECTORS)} usual places in the public settings of {domain} (DNS, DKIM selectors)",
+            "the key sits under a name that only your email provider knows, and the usual names gave no answer. "
+            "That does not mean it is missing")

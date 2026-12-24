@@ -100,7 +100,7 @@
     var since = C.formatWhen(changes.since);
     if (since) cs.appendChild(el(doc, "p", { className: "muted small", text: "Compared with the check on " + since + "." }));
     var sc = C.num(changes.score_change);
-    cs.appendChild(el(doc, "p", { className: "score", text: sc === null ? "Score change: not measured"
+    cs.appendChild(el(doc, "p", { className: "score", text: sc === null ? "Score: we can't compare it this time"
       : sc === 0 ? "Score: no change" : "Score: " + (sc > 0 ? "+" : "") + Math.round(sc) + " point" + (Math.abs(Math.round(sc)) === 1 ? "" : "s") }));
     var gb = C.gradeKey(changes.grade_before) ? C.str(changes.grade_before, 3).trim().toUpperCase() : "";
     var ga = C.gradeKey(changes.grade_after) ? C.str(changes.grade_after, 3).trim().toUpperCase() : "";
@@ -116,7 +116,7 @@
       }
     });
     cs.appendChild(el(doc, "p", { className: "muted small", text:
-      "Only checks that could be measured both times are compared, so a check we couldn't measure this time is never shown as fixed or new." }));
+      "We only compare what we could check both times. Something we couldn't check this time is never shown as new or fixed." }));
     return cs;
   }
 
@@ -160,11 +160,11 @@
       ])]));
       var tb = el(doc, "tbody");
       history.slice(0, 36).forEach(function (h) {
-        var g = C.gradeKey(h.grade) ? C.str(h.grade, 3).trim().toUpperCase() : "?";
+        var g = C.gradeKey(h.grade) ? C.str(h.grade, 3).trim().toUpperCase() : "no grade";
         tb.appendChild(el(doc, "tr", {}, [
           el(doc, "td", { text: C.formatWhen(h.at) || "unknown date" }),
           el(doc, "td", { text: g }),
-          el(doc, "td", { className: "num", text: C.num(h.score) === null ? "not measured" : C.scoreText(h.score) + "/100" })
+          el(doc, "td", { className: "num", text: C.num(h.score) === null ? "no score" : C.scoreText(h.score) + "/100" })
         ]));
       });
       table.appendChild(tb);
@@ -173,7 +173,7 @@
       hs.appendChild(el(doc, "p", { text: "No checks are recorded yet." }));
     }
     hs.appendChild(el(doc, "p", { className: "muted small", text:
-      "History is kept on the checker's server and can be lost when the server is updated. Payments and your subscription are always kept by Square." }));
+      "This history is kept on our server and can be lost when the server is updated. Square always keeps your payments and your subscription." }));
     root.appendChild(hs);
 
     if (canCancel(plan, sub)) {
@@ -217,7 +217,7 @@
     }
 
     if (!C.isOrderId(orderId)) {
-      showStatus("This link is missing its order reference. Use Find my report: it emails your report and dashboard links to the address you paid with.", true, false);
+      showStatus("This link is not complete, so we can't tell which order it is for. Use Find my report. It emails your links to the address you paid with.", true, false);
       return;
     }
     try {

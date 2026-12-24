@@ -1,4 +1,4 @@
-/* Apex Forge Website Checkup — landing page + free mini-check.
+/* Apex Forge Website Checkup: landing page + free mini-check.
    All API data is rendered with textContent / text nodes only. */
 (function () {
   "use strict";
@@ -7,10 +7,42 @@
 
   var PRICING_HREFS = ["#price", "index.html#price"];
 
+  /* A website we can't check fairly: say so first, show the little we saw, offer nothing to buy. */
+  function isLimited(data) {
+    return !!(data.limited && typeof data.limited === "object") || !C.gradeKey(data.grade);
+  }
+
+  function renderLimited(doc, data) {
+    var el = C.el;
+    var site = C.str(data.site, 200) || "this website";
+    var lim = data.limited && typeof data.limited === "object" ? data.limited : {};
+    var reason = C.str(lim.reason, 300).trim().replace(/[.]+$/, "");
+    var wrap = el(doc, "div", { className: "result-inner", attrs: { "data-limited": "" } });
+    wrap.appendChild(el(doc, "h3", { text: "We can't check " + site + " fairly" }));
+    wrap.appendChild(el(doc, "p", { text: reason ? "The reason: " + reason + "." : "Too little of it can be read by our checker." }));
+    wrap.appendChild(el(doc, "p", { text: "This is a limit of our checker, not a fault of your website. So we give no grade, and we won't sell you a report for it." }));
+    var found = [];
+    (Array.isArray(data.top) ? data.top.slice(0, 3) : []).forEach(function (x) { if (x && x.title) found.push(x); });
+    (Array.isArray(data.sections) ? data.sections : []).slice(0, 4).forEach(function (x) { if (x && x.top && x.top.title) found.push(x.top); });
+    var passed = C.num(data.passed);
+    if (found.length || passed) wrap.appendChild(el(doc, "h4", { text: "The little we could check" }));
+    if (found.length) {
+      wrap.appendChild(el(doc, "ul", { className: "issues" }, found.map(function (x) {
+        return el(doc, "li", {}, [C.severityBadge(doc, x.severity), el(doc, "span", { text: C.str(x.title, 300) })]);
+      })));
+    }
+    if (passed) wrap.appendChild(el(doc, "p", { className: "muted small", text: Math.round(passed) + (Math.round(passed) === 1 ? " thing was fine." : " things were fine.") }));
+    var when = C.formatDate(data.measured_at);
+    if (when) wrap.appendChild(el(doc, "p", { className: "muted small", text: "Checked " + when + "." }));
+    return wrap;
+  }
+
   /* Pure: build the mini-check result node from a 200 response.
      opts.pricingHref: where the plans are ("#price" on the home page, "index.html#price" elsewhere). */
   function renderMiniResult(doc, data, cfg, opts) {
     opts = opts || {};
+    data = data || {};
+    if (isLimited(data)) return renderLimited(doc, data);
     var pricingHref = PRICING_HREFS.indexOf(opts.pricingHref) >= 0 ? opts.pricingHref : "#price";
     var el = C.el;
     var site = C.str(data.site, 200) || "your site";
@@ -30,7 +62,7 @@
     ]));
 
     if (top.length) {
-      wrap.appendChild(el(doc, "h4", { text: top.length === 1 ? "Top issue found" : "Top " + top.length + " issues found" }));
+      wrap.appendChild(el(doc, "h4", { text: top.length === 1 ? "One thing to fix" : top.length + " things to fix" }));
       var list = el(doc, "ul", { className: "issues" });
       top.forEach(function (item) {
         item = item || {};
@@ -41,14 +73,14 @@
       });
       wrap.appendChild(list);
     } else {
-      wrap.appendChild(el(doc, "p", { text: "No failing checks showed up in the free check." }));
+      wrap.appendChild(el(doc, "p", { text: "The free check found nothing to fix in your grade." }));
     }
 
     if (failing !== null && failing > top.length) {
       var more = Math.round(failing - top.length);
       wrap.appendChild(el(doc, "p", {
         className: "more",
-        text: "+ " + more + " more issue" + (more === 1 ? "" : "s") + " found so far. The full report checks more and explains each fix."
+        text: "We found " + more + " more. The full report looks at more things, and explains how to fix each one."
       }));
     }
 
@@ -60,33 +92,34 @@
         var name = C.str(sec.name, 60);
         var t = sec.top && typeof sec.top === "object" ? sec.top : null;
         var n = C.num(sec.failing);
-        var extra = (n !== null && n > 1) ? " (+" + Math.round(n - 1) + " more in the full report)" : "";
+        var extra = (n !== null && n > 1) ? " (" + Math.round(n - 1) + " more in the full report)" : "";
         sl.appendChild(el(doc, "li", {}, t ? [
           el(doc, "strong", { text: name + ": " }),
           C.severityBadge(doc, t.severity),
           el(doc, "span", { text: C.str(t.title, 300) + extra })
         ] : [
           el(doc, "strong", { text: name + ": " }),
-          el(doc, "span", { text: C.num(sec.score) === null ? "checked in the full report" : "nothing below the bar in the free check" })
+          el(doc, "span", { text: C.num(sec.score) === null ? "the free check could not look at this" : "the free check found nothing to fix" })
         ]));
       });
       wrap.appendChild(sl);
     }
 
     var counts = [];
-    if (passed !== null) counts.push(Math.round(passed) + " checks passed");
-    if (notMeasured !== null) counts.push(Math.round(notMeasured) + " not measured (they need a full browser)");
-    if (counts.length) wrap.appendChild(el(doc, "p", { className: "muted small", text: counts.join(" · ") }));
+    if (passed !== null) counts.push(Math.round(passed) + (Math.round(passed) === 1 ? " thing is fine." : " things are fine."));
+    if (notMeasured !== null && notMeasured > 0) counts.push("The free check has no answer for " + Math.round(notMeasured) +
+      (Math.round(notMeasured) === 1 ? " thing." : " things.") + " The full report looks at more of them, and says why it can't check the rest.");
+    if (counts.length) wrap.appendChild(el(doc, "p", { className: "muted small", text: counts.join(" ") }));
 
     var when = C.formatDate(data.measured_at);
-    if (when) wrap.appendChild(el(doc, "p", { className: "muted small", text: "Measured " + when + " from your live site." }));
+    if (when) wrap.appendChild(el(doc, "p", { className: "muted small", text: "This was an automatic check, made once, on " + when + "." }));
 
     var cta = el(doc, "div", { className: "btn-row" });
     var canBuy = !!(cfg && cfg.payOk && cfg.sellsCheckup !== false);
     if (canBuy) {
       cta.appendChild(el(doc, "button", {
         className: "btn",
-        text: "Get the full report for " + site + " — " + cfg.price,
+        text: "Get the full report for " + site + " (" + cfg.price + ")",
         attrs: { type: "button", "data-buy-checked": "" }
       }));
       cta.appendChild(C.localLink(doc, pricingHref, "Compare plans", "btn btn-secondary"));
@@ -278,7 +311,7 @@
       button.disabled = true;
       result.hidden = true;
       C.clear(result);
-      showStatus("Checking your site… this usually takes under a minute.", false, true);
+      showStatus("Checking your website. This usually takes less than a minute.", false, true);
 
       C.fetchJson(cfg.apiBase + "/api/check", {
         method: "POST",
@@ -290,7 +323,7 @@
             status.hidden = true;
             result.appendChild(renderMiniResult(doc, r.data, cfg, { pricingHref: pricingHref }));
             result.hidden = false;
-            if (buyUrl && !buyUrl.value) buyUrl.value = value;
+            if (buyUrl && !buyUrl.value && !isLimited(r.data)) buyUrl.value = value;
             var cb = result.querySelector("[data-buy-checked]");
             if (cb) cb.addEventListener("click", function () { buy(cb, value, result.querySelector("[data-buy-status]"), "checkup"); });
             if (result.focus) result.focus();
@@ -299,7 +332,7 @@
           }
         }, function (err) {
           if (err && err.kind === "timeout") {
-            showStatus("The check took too long. The checker may still be waking up — please try again.", true, false);
+            showStatus("The check took too long. The checker may still be waking up. Please try again.", true, false);
           } else {
             showStatus(C.NETWORK_MESSAGE, true, false);
           }
@@ -310,7 +343,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { renderMiniResult: renderMiniResult, friendlyStatusMessage: friendlyStatusMessage, applyPlans: applyPlans,
+    module.exports = { renderMiniResult: renderMiniResult, isLimited: isLimited, friendlyStatusMessage: friendlyStatusMessage, applyPlans: applyPlans,
       loadPlans: loadPlans, init: init };
   } else {
     init(document, window);

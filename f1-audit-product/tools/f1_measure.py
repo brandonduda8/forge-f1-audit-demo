@@ -44,12 +44,12 @@ SLOW_MS = 600                        # a slower first answer is timed again (ful
 RESERVE_FOR_PROBES = 3
 
 LIGHT_SKIPPED = {
-    "1.5": "the free check doesn't download the page's files",
-    "1.6": "the free check doesn't download pictures",
+    "1.5": "the free check doesn't open the page's files",
+    "1.6": "the free check doesn't open pictures",
     "4.3": "the free check reads only the homepage",
     "4.4": "the free check doesn't open the contact page",
     "6.6": "the free check doesn't open links",
-    "8.3": "the free check doesn't inspect the certificate",
+    "8.3": "the free check doesn't read the certificate",
     "8.4": "the free check doesn't ask for private files",
     "8.7": "the free check doesn't look for signing keys",
 }
@@ -58,8 +58,8 @@ CONTENT_ROWS = ("1.5", "1.6", "1.7", "2.4", "3.3", "3.4", "3.5-linked", "4.1", "
                 "5.2", "6.1", "6.2", "6.3", "6.4", "6.5", "6.6", "7.1", "7.2", "7.3", "7.5")
 # rows that look for English wording
 WORDING_ROWS = ("4.3", "4.5", "4.6", "5.2", "6.1", "6.2", "6.5")
-R_LANGUAGE = "the page isn't in English, and this check only reads English wording"
-R_TIME = "the checkup reached its time or request limit before this check"
+R_LANGUAGE = "the page isn't in English, and our checker only understands English"
+R_TIME = "our checker hit its time or request limit before this check"
 # networks and services that turn every checker away, so opening the link would prove nothing
 CLOSED_DOORS = re.compile(r"(^|\.)(facebook|fb|instagram|linkedin|twitter|x|tiktok|youtube|youtu|yelp|pinterest|nextdoor|threads|google|goo|g|apple|"
                           r"bbb|angi|angieslist|homeadvisor|thumbtack|houzz|amazon|tripadvisor|opentable|doordash|ubereats|grubhub|whatsapp|wa|"
@@ -124,7 +124,7 @@ def page_facts(soup, url=""):
     lic, lic_denied = rd.says_license(t)
     gua, _ = rd.says_guarantee(t)
     f = rd.forms(soup)
-    return {"url": url, "limited": rd.limits(soup, t), "english": rd.is_english(soup, t),
+    return {"url": url, "limited": f1_pages.plain_limit(rd.limits(soup, t)), "english": rd.is_english(soup, t),
             "not_found": rd.says_not_found(soup),
             "hours": rd.says_hours(soup, t), "area": rd.says_area(soup, t), "address": rd.says_address(soup, t),
             "response": rd.says_response(t), "reviews": rd.says_reviews(soup, t), "about": rd.says_about(soup, t),
@@ -174,21 +174,21 @@ def measure(name, url, outdir, light=False):
     ev["redirects"] = len(getattr(r, "history", []) or [])
     if r.status_code >= 400:
         # an error page is not the site: grading it would report invented problems
-        return fatal(f"the homepage answered with an error (HTTP {r.status_code})")
+        return fatal(f"your homepage gives an error instead of a page (HTTP {r.status_code})")
     landlord = next((h for h in NOT_OWN_SITE if ("." + (f1_net.site_key(final) or "")).endswith("." + h)), None)
     if landlord:
-        return fatal(f"the address leads to a page on {landlord}, not to a website of its own")
+        return fatal(f"the address leads to a page on {landlord}, not to a website of your own")
     ctype = str(r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
     if ctype and ("html" not in ctype and not ctype.startswith("text/")) and not looks_html(r.text):
-        return fatal(f"the address opens a file ({ctype[:40]}), not a web page")
+        return fatal(f"the address opens a file, not a web page ({f1_pages.quoted(ctype, 40)})")
     soup = f1_pages.page_soup(r)
     if rd.is_bot_check(soup, r.text):
-        return fatal("the site showed a bot-check page instead of its homepage")
+        return fatal("your website asked our checker to prove that it is human, so we never saw your homepage (bot-check page)")
     if urlparse(final).path.rstrip("/").endswith("/password") and soup.find("input", type="password") is not None:
         return fatal("the shop isn't open to visitors yet: it asks for a password")
     stand_in = rd.placeholder(soup)
     if stand_in:
-        return fatal(f'the address shows a stand-in page ("{stand_in}") instead of a business website')
+        return fatal(f'the address shows a stand-in page instead of a business website. It says "{f1_pages.quoted(stand_in, 60)}"')
 
     run = _Run(ev, r, soup, url, final, light, ttfb_ms)
     run.homepage()
@@ -239,7 +239,7 @@ class _Run:
         types = rd.schema_types(soup)
         self.ev["kind"] = rd.business_kind(soup, text, types) if not self.limited else {"id": "unknown", "from": ""}
 
-        put("1.1", round(self.ttfb_ms, 0), "time until the homepage's first byte arrived, timed from one server of ours",
+        put("1.1", round(self.ttfb_ms, 0), "the time until your homepage started to answer, from one server of ours",
             "timed once", tries=1)
         put("2.1", *self._viewport(soup))
         tel = [a["href"] for a in rd.tel_links(soup) if rd.tel_ok(a["href"])]
@@ -254,9 +254,9 @@ class _Run:
         put("3.1", {"title": title, "len": len(title)}, "the title in the homepage's code", generic=rd.generic_title(title))
         put("3.2", {"description": md[:200], "len": len(md)}, "the description in the homepage's code")
         h1s = rd.main_headings(soup)
-        put("3.3", {"h1_count": len(h1s), "h1s": h1s[:5]}, "main headings (H1) in the homepage's code",
+        put("3.3", {"h1_count": len(h1s), "h1s": h1s[:5]}, "the main headlines in the homepage's code (H1)",
             all=len(soup.find_all("h1")))
-        put("3.4", types, "business data (schema.org) in the homepage's code", unreadable=rd.json_ld(soup)[1])
+        put("3.4", types, "the business details in the homepage's code (schema.org)", unreadable=rd.json_ld(soup)[1])
         put("3.5-linked", bool(rd.map_link(soup)), "links to, or a map from, Google on the homepage", how=rd.map_link(soup))
         put("3.7", {"https": self.final.startswith("https://"), "cert": None}, "the address the homepage was finally served from",
             given=self.url)
@@ -273,13 +273,13 @@ class _Run:
         put("6.4", rd.socials(soup), "links to social pages on the homepage")
         js, css = rd.blockers(soup)
         put("1.7", {"sync_scripts": len(js), "blocking_stylesheets": len(css)},
-            "scripts and style files in the homepage's code that hold up the first view")
+            "files in the homepage's code that hold up the first view (scripts, stylesheets)")
         self._wording_rows()
 
     @staticmethod
     def _viewport(soup):
         ok, why = rd.viewport(soup)
-        return ok, "the mobile setting (viewport tag) in the homepage's code", why
+        return ok, "the phone setting in the homepage's code (viewport tag)", why
 
     def _phone_row(self):
         """4.1: is there a phone number where people look first?"""
@@ -402,7 +402,7 @@ class _Run:
         if re.search(r"\b(noindex|none)\b", robots_meta) or f1_pages.header_noindex(self.r):
             blocked.append("noindex")
         self.put("3.8", {"robots": self.robots_status, "sitemap_xml": st, "sitemap_index_guess": guess},
-                 "/robots.txt, /sitemap.xml and the other usual sitemap addresses",
+                 "the usual addresses for a list of pages and for rules for robots (sitemap.xml, robots.txt)",
                  found=found, named=named[:3], blocked=blocked, skipped=skipped, accounted=True)
 
     def _time_again(self):
@@ -417,7 +417,7 @@ class _Run:
             tries += 1
             best = min(best, a.elapsed.total_seconds() * 1000)
             f1_net._close(a)
-        self.put("1.1", round(best, 0), "time until the homepage's first byte arrived, timed from one server of ours",
+        self.put("1.1", round(best, 0), "the time until your homepage started to answer, from one server of ours",
                  "timed once" if tries == 1 else f"the fastest of {tries} tries", tries=tries)
 
     def _certificate(self):
@@ -474,7 +474,7 @@ class _Run:
                 try:
                     s = f1_pages.soup_of(a.body)
                     if rd.is_bot_check(s):
-                        a = f1_net.Answer(u, "unsure", a.status, "it showed a bot check instead of the page")
+                        a = f1_net.Answer(u, "unsure", a.status, "it asked our checker to prove that it is human (bot check)")
                     elif rd.says_not_found(s):
                         a = f1_net.Answer(u, "gone", a.status, 'it opens a "page not found" page')
                 except Exception:                    # noqa: BLE001 - it did open, which is what is asked
@@ -581,7 +581,7 @@ class _Run:
         why = max(reasons, key=reasons.get) if reasons else ""
         self.put("1.5", {"html_bytes": html_bytes, "resource_bytes_known": eager, "est_total_bytes": html_bytes + eager,
                          "n_resources": len(files)},
-                 "the page's code plus the sizes its servers give for its pictures, scripts and style files, wherever they are hosted",
+                 "the size of the page's code, plus the sizes that servers give for its pictures, program files and design files",
                  unknown=len([x for x in unknown if not x[2]]), late_bytes=late, late=sum(1 for _k, l in files.values() if l), why=why,
                  late_unknown=len([x for x in unknown if x[2]]), accounted=True)
         big = [{k: i[k] for k in ("url", "bytes", "status")} for i in images if i["bytes"] and i["bytes"] > BIG_IMAGE]
@@ -665,7 +665,7 @@ def read_page(u, r, why):
         return f1_net.Answer(u, "ok", st), None
     soup = f1_pages.page_soup(r)
     if rd.is_bot_check(soup, r.text):
-        return f1_net.Answer(u, "unsure", st, "it showed a bot check instead of the page"), None
+        return f1_net.Answer(u, "unsure", st, "it asked our checker to prove that it is human (bot check)"), None
     facts = page_facts(soup, u)
     if facts["not_found"]:
         return f1_net.Answer(u, "gone", st, 'it opens a "page not found" page'), None

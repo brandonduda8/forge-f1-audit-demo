@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src https:; form-action 'self'; base-uri 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Free Website Check for Local Businesses | Apex Forge</title>
-<meta name="description" content="Free 60-second check of your small business website: see your grade and top 3 issues, then get a full automated report with ranked fixes and a PDF.">
+<meta name="description" content="Free automatic check of your small business website. See your grade and up to three things to fix, then get a full report in plain words with a PDF.">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:,">
 </head>
@@ -27,8 +27,8 @@
 <main id="main">
   <section class="hero" aria-labelledby="h-hero">
     <div class="wrap">
-      <h1 id="h-hero">Find what's costing your website calls — in 60 seconds</h1>
-      <p class="lede">Type your website below. A free automated check looks at your live site and shows your grade, the top 3 issues, and the top accessibility and security issues. No account, no sign-up, nobody will call you.</p>
+      <h1 id="h-hero">See what to fix on your website</h1>
+      <p class="lede">Type your website address. A free automatic check looks at your homepage and shows your grade and up to three things to fix. No account, no sign-up, and nobody will call you.</p>
 
       <form id="check-form" class="check-form" novalidate>
         <div id="free-check">
@@ -37,7 +37,7 @@
             <input id="site-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="yourbusiness.com" required>
             <button id="check-btn" class="btn" type="submit">Run free check</button>
           </div>
-          <p class="muted small">Only check websites you own or are allowed to check. The checker makes a few polite, read-only requests to the site.</p>
+          <p class="muted small">Only check websites you own or are allowed to check. The free check opens three addresses on your website and looks up its public email settings. It never logs in, sends forms or changes anything.</p>
         </div>
       </form>
 
@@ -48,30 +48,31 @@
 
   <section aria-labelledby="h-includes">
     <div class="wrap">
-      <h2 id="h-includes">What the full report includes</h2>
-      <p>Over 35 automated checks of your live website: six graded areas, plus accessibility and security scored on their own:</p>
+      <h2 id="h-includes">What the full report looks at</h2>
+      <p>Up to 38 automatic checks. Six areas make up your grade. Two more get their own score.</p>
       <div class="cols">
         <div class="box">
-          <h3>What gets checked</h3>
+          <h3>What we check</h3>
           <ul class="checklist">
-            <li><strong>Speed</strong> — server response time, page weight, large images, scripts that block the page.</li>
-            <li><strong>Mobile</strong> — mobile viewport setup and tap-to-call phone links.</li>
-            <li><strong>SEO basics</strong> — page title, meta description, headings, business schema, HTTPS, robots.txt and sitemap.</li>
-            <li><strong>Contact path</strong> — phone number up top, contact forms, how many clicks to reach you, hours and service area.</li>
-            <li><strong>Reviews</strong> — whether your site shows customer reviews or testimonials.</li>
-            <li><strong>Trust signals</strong> — about info, license and insurance mentions, image descriptions, social links, guarantees, broken links.</li>
-            <li><strong>Accessibility</strong> — basic WCAG checks: image alt text, form labels, heading order, page language, and text contrast where the colours can be read from the page.</li>
-            <li><strong>Security and email trust</strong> — security headers, certificate expiry, whether private files like .env are public, and the SPF, DMARC and DKIM records that stop others sending email as you.</li>
+            <li><strong>Speed:</strong> how fast your website answers, how much your homepage loads, and pictures that are too big.</li>
+            <li><strong>Mobile:</strong> whether your page fits a phone, and whether people can tap your number to call.</li>
+            <li><strong>Basics for Google:</strong> your title, your short text for Google, your headline, your business details, and whether Google may list you.</li>
+            <li><strong>Easy to reach:</strong> your phone number at the top, a contact form, a contact link that works, and your hours.</li>
+            <li><strong>Reviews:</strong> whether your website shows customer reviews or links to them.</li>
+            <li><strong>Trust:</strong> who runs the business, license and insurance, links to your social pages, and broken links.</li>
+            <li><strong>Accessibility:</strong> basic checks for people who can't see well, such as picture descriptions and labels on form boxes.</li>
+            <li><strong>Security and email trust:</strong> your certificate, private files that anyone can open, and settings that make it harder to send fake email in your name (SPF, DMARC, DKIM).</li>
           </ul>
         </div>
         <div class="box">
           <h3>What you get</h3>
           <ul class="checklist">
-            <li>A grade and score out of 100, with a score for each area.</li>
-            <li>Every problem ranked by how much it matters, with a plain-English fix and an effort estimate.</li>
-            <li>A list of what already passed.</li>
-            <li>A printable PDF you can hand to whoever runs your site.</li>
-            <li>Instant: the report appears on screen right after checkout. No account, no call, no waiting for an email.</li>
+            <li>A grade, a score out of 100, and a score for each area.</li>
+            <li>The three things to do first.</li>
+            <li>Everything else we found, the most important first. For each one: what we saw, why it matters, the steps to fix it, and a rough time.</li>
+            <li>A message for each one that you can send to whoever runs your website.</li>
+            <li>What is already fine, and what we could not check.</li>
+            <li>A PDF you can print or forward.</li>
           </ul>
         </div>
       </div>
@@ -80,17 +81,18 @@
 
   <section aria-labelledby="h-not">
     <div class="wrap">
-      <h2 id="h-not">What it does not measure</h2>
-      <p>Every finding is a real automated measurement of your live site. Some things need a full browser or access we don't have, so the report lists them as <strong>not measured</strong> instead of guessing:</p>
+      <h2 id="h-not">What we can't check</h2>
+      <p>This is an automatic check from outside. It reads your website. It does not see it the way a person does. The report lists what we could not check, with the reason.</p>
       <ul class="checklist">
-        <li>Core Web Vitals (loading, layout shift and responsiveness as Google measures them in a real browser).</li>
-        <li>Tap-target sizes and how the page actually looks on a phone screen.</li>
-        <li>Your Google Business Profile, your star ratings on Google, Yelp or other sites, and your search rankings.</li>
-        <li>Your traffic, ads, or how many calls and leads you actually get.</li>
-        <li>Whether your contact form really delivers messages (we never submit your forms).</li>
-        <li>A full accessibility audit (screen-reader testing, colours set in stylesheets) or a penetration test. The accessibility and security checks are a basic automated scan.</li>
+        <li>How your pages look on a phone screen, and how fast they feel in a real browser.</li>
+        <li>Your Google listing, your star ratings, and where you show up on Google.</li>
+        <li>Your visitors, your ads, or how many calls you get.</li>
+        <li>Whether the messages from your contact form reach you. We never send forms.</li>
+        <li>Everything a full accessibility or security review would find. Ours are basic checks.</li>
+        <li>Words that are not in English. We skip the checks that need to read them.</li>
       </ul>
-      <p class="muted">The checker reads your homepage and a small number of linked pages. It is not a full-site crawl. The Pro Checkup adds up to 4 more of your pages, each checked for the basics.</p>
+      <p class="muted">Some websites can't be checked fairly. This is so when the page is put together inside the visitor's browser (JavaScript), is made of pictures, or sits inside a frame. The free check tells you, so run it first.</p>
+      <p class="muted">We read your homepage and a few pages it links to, not your whole website. The Pro Checkup adds up to 4 more pages, each checked for ten basic things.</p>
     </div>
   </section>
 
@@ -98,18 +100,20 @@
     <div class="wrap">
       <h2 id="h-sample">What a finding looks like</h2>
       <span class="example-label">Example from a fictional test site</span>
-      <article class="finding sev-border-critical">
-        <div><span class="sev sev-critical">Critical</span> <span class="muted small">Check 2.4</span></div>
-        <h3>No tap-to-call button</h3>
+      <article class="finding sev-border-high">
+        <div><span class="sev sev-high">Important</span></div>
+        <h3>People can't tap your number to call</h3>
         <dl>
-          <dt>What we measured</dt>
-          <dd>no tel: links on homepage</dd>
+          <dt>What we saw</dt>
+          <dd>Your homepage shows (555) 010-0199, but tapping it doesn't start a call.</dd>
           <dt>Why it matters</dt>
-          <dd>If your number is not a tap-to-call link, a phone visitor has to copy it by hand, and some won't bother.</dd>
-          <dt>How to fix it</dt>
-          <dd>Wrap the phone number in a tel: link (ideally a sticky call button on mobile) so a caller reaches you in one tap.</dd>
-          <dt>Effort</dt>
-          <dd>DIY, ~15 minutes</dd>
+          <dd>Someone on a phone wants to tap and call. If they have to copy the number by hand, some won't bother.</dd>
+          <dt>What to do</dt>
+          <dd>In your site editor, select your phone number and add a link to it. Pick phone as the kind of link and type your number. Then test it on your own phone.</dd>
+          <dt>Send this to your web person</dt>
+          <dd>"Please make our phone number start a call when people tap it, on every page (a tel: link)."</dd>
+          <dt>Time</dt>
+          <dd>You can do this yourself. About 15 minutes.</dd>
         </dl>
       </article>
     </div>
@@ -118,12 +122,12 @@
   <section id="price" aria-labelledby="h-price">
     <div class="wrap">
       <h2 id="h-price">Plans and prices</h2>
-      <p>Every plan is automated: no account, no calls, no meetings. You pay on Square's secure checkout page.</p>
+      <p>No account, no calls, no meetings. You pay on Square's secure checkout page.</p>
       <form id="buy-form" class="buy-form" novalidate>
         <div class="check-form">
           <label for="buy-url">Website to check</label>
           <input id="buy-url" name="url" type="text" inputmode="url" autocomplete="url" autocapitalize="off" spellcheck="false" maxlength="300" placeholder="yourbusiness.com" required>
-          <p class="muted small">Type it once, then pick a plan. Each plan's button opens Square's checkout for this website.</p>
+          <p class="muted small">Type it once, then pick a plan. The button opens Square's checkout page for this website.</p>
         </div>
         <p id="buy-status" class="status" role="status" aria-live="polite" hidden></p>
 
@@ -133,10 +137,10 @@
             <p class="price"><span data-plan-price="checkup" data-price>$29</span></p>
             <p class="muted small">One-time payment. Not a subscription.</p>
             <ul class="checklist">
-              <li>The full report for one website, on screen right away</li>
-              <li>Every check above, with ranked fixes and effort estimates</li>
-              <li>Printable PDF download</li>
-              <li>Automatic refund if the checker can't reach your site</li>
+              <li>The full report for one website</li>
+              <li>On screen after you pay, usually within a few minutes. We also email you the link</li>
+              <li>A PDF you can print or forward</li>
+              <li>If we can't check your website, one button on your report page refunds you</li>
             </ul>
             <button id="buy-btn" class="btn" type="submit" data-buy-plan="checkup" disabled>Buy the Website Checkup</button>
             <p class="small" data-plan-unavailable="checkup" hidden>Not available right now.</p>
@@ -148,9 +152,9 @@
             <p class="muted small">One-time payment. Not a subscription.</p>
             <ul class="checklist">
               <li>Everything in the Website Checkup</li>
-              <li>Up to 4 more of your pages (found from your sitemap and menu, such as about, services, contact or pricing)</li>
-              <li>Each extra page checked for its title, meta description, main heading, image alt text, language, mobile viewport, thin content, noindex, canonical link, and broken or redirecting pages</li>
-              <li>Your grade stays the homepage grade; extra pages are listed on their own</li>
+              <li>Up to 4 more of your pages, such as about, services, contact or prices</li>
+              <li>Ten basic things on each: does it open, title, short text for Google, headline, picture descriptions, language, phone setting, amount of text, may Google list it, and its main address</li>
+              <li>The extra pages are listed on their own and don't change your grade</li>
             </ul>
             <button class="btn" type="button" data-buy-plan="pro" disabled>Buy the Pro Checkup</button>
             <p class="small" data-plan-unavailable="pro" hidden>Not available right now.</p>
@@ -161,17 +165,17 @@
             <p class="price"><span data-plan-terms="monitor">$29 a month</span></p>
             <p class="muted small">Subscription. Cancel online anytime.</p>
             <ul class="checklist">
-              <li>The full Website Checkup report now (it's part of the first month)</li>
-              <li>Your site re-checked automatically about once a month</li>
-              <li>A dashboard with each month's grade and what changed: score, new problems, fixed problems</li>
-              <li>An email with each month's result and a link to your dashboard, and these renewal terms by email when you sign up</li>
+              <li>The full Website Checkup report now, as part of the first month</li>
+              <li>We check your website again by ourselves, about once a month</li>
+              <li>A dashboard with your grades and what changed: your score, new problems and fixed problems</li>
+              <li>An email with each month's result, and these renewal terms by email when you sign up</li>
             </ul>
             <button class="btn" type="button" data-buy-plan="monitor" aria-describedby="monitor-renew" disabled>Start Monthly Monitoring</button>
-            <p id="monitor-renew" class="small renew">You pay <span data-plan-terms="monitor">$29 a month</span>. Renews monthly until you cancel. Cancel online anytime from your dashboard (linked from your report page, from your emails and from Find my report). Cancelling takes effect at the end of the month you've already paid for, and you won't be charged again. <a href="terms.html#monitoring">Renewal terms</a></p>
+            <p id="monitor-renew" class="small renew">You pay <span data-plan-terms="monitor">$29 a month</span>. Renews monthly until you cancel. Cancel online anytime from your dashboard. The link is on your report page and in your emails, and Find my report sends it again. When you cancel, it stays on until the end of the month you've already paid for, and you won't be charged again. <a href="terms.html#monitoring">Renewal terms</a></p>
           </article>
         </div>
       </form>
-      <p class="muted small">You pay on Square's secure checkout page by card, Cash App Pay, Apple Pay or Google Pay, where available. We never see your card details.</p>
+      <p class="muted small">You pay on Square's secure checkout page by card, or by Cash App Pay, Apple Pay or Google Pay when Square offers them. We never see your card details.</p>
       <p id="pay-unavailable" class="small" hidden>Checkout isn't switched on yet. Please come back soon.</p>
     </div>
   </section>
@@ -181,23 +185,23 @@
       <h2 id="h-faq">Questions</h2>
       <dl class="faq">
         <dt>Do I have to talk to anyone?</dt>
-        <dd>No. There are no calls or meetings. You run the check, pay on Square's checkout, and your report appears on screen.</dd>
-        <dt>How fast is it?</dt>
-        <dd>A minute or two. If the checker has been idle, the first check of the hour can take up to a minute to start.</dd>
-        <dt>What if my site can't be reached?</dt>
-        <dd>If the checker can't reach your site after you pay, the report page offers a button that refunds you automatically.</dd>
+        <dd>No. There are no calls or meetings. You run the check, pay on Square's page, and read your report on screen.</dd>
+        <dt>How long does it take?</dt>
+        <dd>The free check usually takes less than a minute. The full report usually takes one to three minutes. If nobody used the checker for a while, it needs about a minute more to wake up.</dd>
+        <dt>What if you can't check my website?</dt>
+        <dd>If we can't check it after you pay, your report page shows a button that refunds you automatically. Run the free check first. It tells you if we can't check your kind of website.</dd>
         <dt>Is this a subscription?</dt>
-        <dd>The Website Checkup and the Pro Checkup are one-time payments for one report. Monthly Monitoring is a subscription: <span data-plan-terms="monitor">$29 a month</span>. The first month includes the full report. It renews each month until you cancel.</dd>
+        <dd>The Website Checkup and the Pro Checkup are not. You pay once for one report. Monthly Monitoring is a subscription: <span data-plan-terms="monitor">$29 a month</span>. The first month includes the full report. It renews each month until you cancel.</dd>
         <dt>How do I cancel Monthly Monitoring?</dt>
-        <dd>Open your dashboard (there's a link on your report page and in your emails, or use Find my report) and press Cancel monitoring. It stays on until the end of the month you've already paid for, and you won't be charged again.</dd>
-        <dt>What does the Pro Checkup add?</dt>
-        <dd>Up to 4 more of your pages, picked from your sitemap and menu, each checked for the basics: title, meta description, main heading, image alt text, language, mobile viewport, thin content, noindex, canonical link, and broken or redirecting pages. Pages that the time limit cut short are listed as not measured.</dd>
-        <dt>Do you change my site?</dt>
-        <dd>No. The checker is read-only. It makes a few polite requests to your site, the same way a visitor's browser would, and never logs in or submits forms. To see whether private files like .env are public, it asks for each one once without downloading it, and it reads your domain's public email records (DNS).</dd>
-        <dt>Can I check someone else's site?</dt>
+        <dd>Open your dashboard and press Cancel monitoring. The link is on your report page and in your emails, and Find my report sends it again. It stays on until the end of the month you've already paid for, and you won't be charged again.</dd>
+        <dt>Do you change my website?</dt>
+        <dd>No. We only read it. We never log in, send forms or change anything. A paid check opens up to 90 addresses, or up to 150 with Pro. It also asks once for two private files that should not be public, without downloading them.</dd>
+        <dt>Will this get me more customers?</dt>
+        <dd>We can't promise that. The report shows what we found and how to fix it. It makes no promise about your place on Google, calls or sales.</dd>
+        <dt>Can I check someone else's website?</dt>
         <dd>Only check websites you own or are allowed to check.</dd>
         <dt>Is this professional advice?</dt>
-        <dd>No. It is automated information about your website. It doesn't guarantee rankings or sales.</dd>
+        <dd>No. It is automatic information about your website.</dd>
       </dl>
     </div>
   </section>
