@@ -108,8 +108,11 @@ class FakePay:
     def claim_refund(self, paid):
         return "taken" if self.orders[paid["order_id"]].get("delivered") else "ok"
 
-    def release_refund(self, paid):
+    def release_refund(self, paid, tried=True):
         return True
+
+    def claim_mail(self, paid):
+        return "sent" if paid["order_id"] in self.ready else "ok"
 
     def set_monitor_state(self, paid, *, last, month, failing, not_measured):
         self.state_writes.append((paid["order_id"], last, month))
@@ -191,7 +194,7 @@ class FakePay:
         return None, None
 
     def install(self, monkeypatch):
-        for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "create_checkout", "public_plans",
+        for name in ("get_paid_order", "order_of_payment", "claim_delivery", "claim_refund", "release_refund", "claim_mail", "create_checkout", "public_plans",
                      "subscription_for_order", "cancel_subscription", "monitored_sites", "sales_summary",
                      "verify_webhook", "event_kind", "set_monitor_state", "mark_mailed", "plan_info",
                      "refund", "find_orders", "find_monitor_orders"):
@@ -204,13 +207,19 @@ def _quick(monkeypatch, tmp_path):
     monkeypatch.setenv("APEX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
     monkeypatch.setattr(server, "FIND_SLOT_S", 0)
+    monkeypatch.setattr(server, "GUESS_SLOT_S", 0)
+    monkeypatch.setattr(server.vault, "RACE_S", 0)
     mailer._alerted.clear()
     with server._lock:
         for d in (server._refunded, server._not_ours, server._ready_sent, server._finished, server._misses, server._prewarming,
-                  server._sending, server._unsure, server._orders_met):
+                  server._sending, server._unsure, server._orders_met, server._orders_paid, server._owed,
+                  server._taken_up, server._done, server._rooms):
             d.clear()
         server._paid_waiting = 0
-        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
+        server._sweep.update(next=0.0, tried=time.time(), purged=time.time(), refunds=0.0, subscribers=False,
+                             partial=False)                       # tried: no sweep unless a test asks
+        server._notices.update(accepted=0, rejected=0)
+        server._last_status = None
     server.jobs.clear()
     yield
 
@@ -855,9 +864,9 @@ def test_dashboard_refusals(api):
 
 
 def test_dashboard_rate_limited(api, monkeypatch):
-    monkeypatch.setitem(server.LIMITS, "dash-ip", (3, 3600))
-    codes = [call(api["base"], "/api/dashboard?order_id=" + OID_CHECKUP)[0] for _ in range(4)]
-    assert codes == [200, 200, 200, 429]
+    monkeypatch.setitem(server.LIMITS, "order", (3, 3600))        # also an order that was paid
+    codes = [call(api["base"], "/api/dashboard?order_id=" + OID_CHECKUP)[0] for _ in range(5)]
+    assert codes == [200, 200, 200, 200, 429]                     # (the first one found out that it was paid)
 
 
 def test_cancel_only_for_monitor_orders(api):
@@ -1340,6 +1349,7 @@ def real_money(monkeypatch):
     monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
     monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
     monkeypatch.setenv("REPORT_STORE", "disk")
+    monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
 
 
