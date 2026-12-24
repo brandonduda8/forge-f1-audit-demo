@@ -66,7 +66,8 @@ CLOSED_DOORS = re.compile(r"(^|\.)(facebook|fb|instagram|linkedin|twitter|x|tikt
                           r"m|messenger|snapchat|reddit|etsy|ebay|paypal|venmo|zillow|indeed|calendly)\.(com|net|me|be|gl|page|co|app)$", re.I)
 # addresses that belong to a social network or directory, not to the business
 NOT_OWN_SITE = {"facebook.com", "instagram.com", "yelp.com", "linkedin.com", "x.com", "twitter.com", "tiktok.com", "linktr.ee", "youtube.com",
-                "nextdoor.com", "pinterest.com"}
+                "nextdoor.com", "pinterest.com", "hugedomains.com", "dan.com", "afternic.com", "sedo.com", "sedoparking.com", "bodis.com",
+                "godaddy.com"}
 
 
 def now(): return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -131,7 +132,7 @@ def page_facts(soup, url=""):
             "form": "contact" in f["kinds"] or bool(f["service"]), "form_kinds": f["kinds"], "service": f["service"],
             "frame": f["frame"], "tel": any(rd.tel_ok(a["href"]) for a in rd.tel_links(soup)),
             "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup)[0],
-            "mail": soup.find("a", href=re.compile(r"^\s*mailto:[^?\s]+@", re.I)) is not None,
+            "mail": rd.shows_mail(soup, t),
             "next_step": rd.has_next_step(soup)}
 
 
@@ -144,7 +145,7 @@ def same_site_links(soup, base, net):
             if a["href"].strip() not in bad:
                 bad.append(a["href"].strip())
             continue
-        if not full:
+        if not full or "/cdn-cgi/" in full:          # not a page: Cloudflare's own helper addresses
             continue
         (own if net.same_site(full) else outside).setdefault(full, a)
     return own, outside, bad
@@ -183,6 +184,8 @@ def measure(name, url, outdir, light=False):
     soup = f1_pages.page_soup(r)
     if rd.is_bot_check(soup, r.text):
         return fatal("the site showed a bot-check page instead of its homepage")
+    if urlparse(final).path.rstrip("/").endswith("/password") and soup.find("input", type="password") is not None:
+        return fatal("the shop isn't open to visitors yet: it asks for a password")
     stand_in = rd.placeholder(soup)
     if stand_in:
         return fatal(f'the address shows a stand-in page ("{stand_in}") instead of a business website')
@@ -283,13 +286,17 @@ class _Run:
         soup = self.soup
         heads = [h for h in soup.find_all("header") if h.find_parent(["article", "section", "aside", "footer"]) is None] or \
                 [h for h in soup.find_all(attrs={"role": "banner"})]
-        top_text = rd.PageText(soup.body or soup, skip=("footer",)).head(600 if heads else 1500)
+        top_text = rd.PageText(soup.body or soup, skip=("footer", "nav") if heads else ("footer",)).head(600 if heads else 1500)
         sample = [p for h in heads for p in rd.phones_in(rd.PageText(h))]
         sample += [p for p in rd.phones_in(top_text) if p not in sample]
         shown = bool(sample)
         if not shown:
             links = [a for h in heads for a in rd.tel_links(h)]
-            if not heads:
+            h1 = soup.find("h1")                     # call buttons above the main heading or right under it
+            if h1 is not None:
+                links += [a for a in h1.find_all_previous("a", href=True) + h1.find_all_next("a", href=True, limit=3)
+                          if a.find_parent("footer") is None]
+            elif not heads:
                 links = [a for a in rd.tel_links(soup) if a.find_parent("footer") is None][:2]
             shown = any(rd.tel_ok(a["href"]) and rd.shows_phone(a) for a in links)
         everywhere = rd.phones_in(self.text)
@@ -513,7 +520,7 @@ class _Run:
         good = bool(info.get("ok")) or info["state"] == "service"
         self.put("4.4", {"steps_to_send": 2 if good else "unverifiable", "contact_links": links[:3], "form_or_tel_on_target": good},
                  "the homepage, then its contact, quote or booking link", accounted=True, contact=info,
-                 home_form=self.home["form"], home_tel=self.home["tel"], home_mail=self.home["mail"])
+                 home_form=self.home["form"], home_tel=self.home["tel"], home_mail=self.home["mail"], home_phone=self.home["phone"])
 
     def _form_facts(self):
         """4.2 needs to know about the contact page too, which is only read in a full run."""
@@ -541,7 +548,7 @@ class _Run:
             full, wrong = f1_net.join(self.base, u)
             if wrong:
                 bad.append(u)
-            elif full:
+            elif full and "/cdn-cgi/" not in full:
                 k, l = files.get(full, (kind, lazy))
                 files[full] = (k, l and lazy)
         order = list(files)[:MAX_RESOURCES]
@@ -555,6 +562,8 @@ class _Run:
             a = ans.get(u) or f1_net.Answer(u, "unsure", why=f1_net.W_ROBOTS if u in blocked else f1_net.W_TIME)
             if kind == "img" and a.verdict != "gone":
                 images.append({"url": u, "bytes": a.size if a.verdict == "ok" else None, "status": a.status, "exact": a.exact})
+            if a.verdict == "gone" and kind != "img" and not net.same_site(u):
+                continue                             # somebody else's script went away: nothing a visitor would notice
             if a.verdict == "gone":
                 lost.append({"url": u, "status": a.status, "kind": "picture" if kind == "img" else "file"})
                 continue

@@ -338,6 +338,7 @@ HARMLESS_SCRIPT = re.compile(r"(googletagmanager|google-analytics|gtag|/gtm\.|an
                              r"clarity\.ms|cdn-cgi|recaptcha|cookie|consent|fonts?\.|matomo|plausible|jquery)", re.I)
 R_JS = "this page is drawn by JavaScript after it loads, and this check reads the page without running JavaScript"
 R_FRAME = "this page only shows another page inside a frame, and this check can't look inside frames"
+R_PICTURES = "almost everything on this page is inside pictures, and this check can't read words in pictures"
 R_FORWARD = "this address only forwards visitors to another page with a script or a timer, which this check can't follow"
 
 
@@ -369,6 +370,10 @@ def limits(soup, text):
             if re.search(r"(?:window|document|self|top)?\.?location(?:\.href)?\s*=\s*[\"']|location\.(?:replace|assign)\(", s.string or "") \
                     and body.find(["h1", "img", "form"]) is None:
                 return {"code": "forward", "reason": R_FORWARD}
+    has_text_heading = any(PageText(h).words() for h in body.find_all(["h1", "h2"]))
+    if words < 15 and not has_text_heading and body.find("form") is None and \
+            any(str(i.get("width", "")) not in ("0", "1") for i in body.find_all("img") if i.find_parent("noscript") is None):
+        return {"code": "pictures", "reason": R_PICTURES}
     if not scripts:
         return None
     js = {"code": "javascript", "reason": R_JS}
@@ -431,21 +436,28 @@ def says_not_found(soup):
     return bool(NOT_FOUND.search(page_title(soup)) or (h1 is not None and NOT_FOUND.search(fold(h1.get_text(" ", strip=True)))))
 
 
-ENGLISH = {"the", "and", "our", "your", "you", "we", "to", "of", "for", "with", "in", "is", "are", "from", "at", "on", "or",
-           "us", "a", "an", "all", "by", "this", "that", "call", "about", "home", "contact"}
+ENGLISH = {"the", "and", "our", "your", "you", "with", "for", "from", "this", "that", "are", "to", "by", "about", "we", "of", "is", "it"}
+OTHER_WORDS = {"de", "la", "el", "los", "las", "y", "en", "que", "con", "para", "del", "una", "por", "su", "sus", "nuestro", "nuestra", "nuestros",
+               "und", "der", "die", "das", "mit", "f\u00fcr", "ist", "wir", "sie", "von", "ihre", "le", "les", "et", "des", "pour", "nous", "vous", "votre", "dans", "sur",
+               "il", "di", "per", "che", "sono", "nostro", "do", "da", "os", "com", "n\u00e3o", "uma", "seu", "het", "een", "van", "voor", "met", "naar", "onze",
+               "w", "na", "si\u0119", "z", "dla", "och", "att", "som", "og"}
 
 
 def is_english(soup, text):
-    """False when the words are clearly another language: the wording checks only read English."""
+    """False only when the words are clearly another language: the wording checks read English only.
+    A wrong language tag doesn't fool it, and neither does a page of names and prices with few small words."""
     words = re.findall(r"[^\W\d_]+", text.low)[:3000]
     html = soup.find("html")
     lang = str((html.get("lang") if html else "") or "").strip().lower()
+    letters = "".join(words)
+    if letters and sum(ord(c) > 0x24F for c in letters) > 0.3 * len(letters):
+        return False                                 # Cyrillic, Greek, Chinese, Arabic...
     if len(words) < 25:
         return not lang or lang.startswith("en")
-    share = sum(w in ENGLISH for w in words) / len(words)
+    english, other = (sum(w in group for w in words) / len(words) for group in (ENGLISH, OTHER_WORDS))
     if lang and not lang.startswith("en"):
-        return share > 0.12
-    return share > 0.025 or len(words) < 60
+        return english > 0.04 and english > other
+    return not (other > 0.08 and other > 2 * english)
 
 
 # ---------------------------------------------------------------- forms, bookings and embeds
@@ -600,6 +612,16 @@ def forms(soup):
     return {"kinds": kinds, "service": service, "frame": frame}
 
 
+MAIL_LINK = re.compile(r"^\s*mailto:[^?\s]+@|/cdn-cgi/l/email-protection", re.I)      # the second is Cloudflare hiding one
+MAIL_TEXT = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{2,63}){1,4}")
+
+
+def shows_mail(soup, text):
+    """An email link, or an email address written out."""
+    return soup.find("a", href=MAIL_LINK) is not None or bool(text.find(MAIL_TEXT)) or \
+        soup.find(class_="__cf_email__") is not None
+
+
 def booking_link(soup):
     """(service name, address) of the first link to an outside form, booking or ordering service."""
     for a in soup.find_all("a", href=True):
@@ -655,7 +677,7 @@ def has_next_step(soup):
     """Does the page offer a clear next step: a phone or email link, a form, or a button or link that asks?"""
     if any(tel_ok(a["href"]) for a in tel_links(soup)):
         return True
-    if soup.find("a", href=re.compile(r"^\s*(mailto:[^?\s]+@|sms:|https?://(wa\.me|api\.whatsapp|m\.me)/)", re.I)) is not None:
+    if soup.find("a", href=re.compile(r"^\s*(mailto:[^?\s]+@|sms:|https?://(wa\.me|api\.whatsapp|m\.me)/)|/cdn-cgi/l/email-protection", re.I)) is not None:
         return True
     f = forms(soup)
     if "contact" in f["kinds"] or "shop" in f["kinds"] or f["service"] or booking_link(soup)[0]:

@@ -291,7 +291,7 @@ def _s_images(v, f, kind, ev):
     if unknown:
         return None, (f"none of the pictures we could check is over 500 KB, but the size of {unknown} of {n} could not be checked"
                       + (f" ({f['why']})" if f.get("why") else ""))
-    return 1, f"none of the {_s(n, 'picture')} on the homepage is over 500 KB"
+    return 1, f"none of the {n} pictures on the homepage is over 500 KB" if n > 1 else "the one picture on the homepage is under 500 KB"
 
 
 def _s_blocking(v, f, kind, ev):
@@ -476,7 +476,9 @@ def _s_cta(v, f, kind, ev):
         return None, "none of the pages your homepage links to could be read in this run"
     ratio = len(good) / n
     bad = [p for p in pages if p not in good]
-    said = f"{len(good)} of the {_s(n, 'page')} we read {'has' if len(good) == 1 else 'have'} a clear next step (a button, form, or phone or email link)"
+    which = f"{len(good)} of the {n} pages we read" if n > 1 else "the one page we read"
+    has = ("has" if good else "doesn't have") if n == 1 else "has" if len(good) == 1 else "have"
+    said = f"{which} {has} a clear next step (a button, form, or phone or email link)"
     if ratio >= 0.8:
         return 1, said
     if n == len(pages) and bad:
@@ -498,7 +500,8 @@ def _s_path(v, f, kind, ev):
         return 1, f"your contact link leads to {_short(c['target'])}, where people can reach you"
     if c.get("state") == "service":
         return 1, f"the homepage links to your page on {c['service']}"
-    ways = [w for w, k in (("a form", "home_form"), ("a call link", "home_tel"), ("an email link", "home_mail")) if f.get(k)]
+    ways = [w for w, k in (("a form", "home_form"), ("a call link", "home_tel"), ("an email address", "home_mail"),
+                                 ("a phone number", "home_phone")) if f.get(k)][:2]
     if ways:
         return 1, f"people can reach you straight from the homepage ({' and '.join(ways)})"
     if c.get("state") == "unsure":
@@ -510,7 +513,7 @@ def _s_path(v, f, kind, ev):
     if c.get("state") == "ok":
         return 0, f"{_short(c['target'])} has no form, phone number or email address that we could find", \
             {"title": "Contact page gives no way to reach you"}
-    return 0, "no contact link, form, call link or email link was found on the homepage", {"title": "No clear way to get in touch from the homepage"}
+    return 0, "no contact link, form, phone number or email address was found on the homepage", {"title": "No clear way to get in touch from the homepage"}
 
 
 def _s_response(v, f, kind, ev):
@@ -748,7 +751,7 @@ def score(ev):
     for name, ids in SECTIONS:
         vals = [res[i]["score"] for i in ids if i in res and res[i]["score"] is not None]
         # a page we could not read gets no accessibility score from its language tag alone
-        few = limited and len(vals) < len(ids) / 2
+        few = limited and name == "Accessibility" and len(vals) < len(ids) / 2
         sections[name] = {"score": round((sum(vals) / len(vals)) * 100) if vals and not few else None,
                           "checks": {i: res[i] for i in ids if i in res}}
     measured = [c for c in cats.values() if c["score"] is not None]
@@ -937,7 +940,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
     all_fails = [(cid, d) for cid, d in checks.items() if d["score"] is not None and d["score"] < 1]
     fails = [f for f in all_fails if f[0] not in SECTION_IDS]       # graded checks only
     fails_sorted = ranked(fails)
-    passes = [cid for cid, d in checks.items() if d["score"] == 1]
+    passes = sorted(cid for cid, d in checks.items() if d["score"] == 1)
     sections = sc.get("sections") or {}
 
     def finding(i, cid, d):
@@ -1025,7 +1028,7 @@ def build_report(name, url, ev, sc, date_str, domain, variant="snapshot", pages=
                 finding(i, cid, d)
         else:
             A("Nothing below the bar in what could be measured here." if ss is not None else
-              "Nothing in this section could be measured on this run; see Not measured below.")
+              "Too little in this section could be measured on this run; see Not measured below.")
             A("")
     if passes:
         A("**What passed:**")

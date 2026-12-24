@@ -106,6 +106,18 @@ def test_the_trade_named_in_the_business_data_wins():
     assert rd.business_kind(s, rd.PageText(s), ["WebSite", "Bakery"])["id"] == "restaurant"
 
 
+@pytest.mark.parametrize("lang,text,want", [
+    ("es", "Reparamos fugas en su casa con precios claros y el mejor servicio de la ciudad para los clientes. " * 3, False),
+    ("en", "Reparamos fugas en su casa con precios claros y el mejor servicio de la ciudad para los clientes. " * 3, False),
+    ("nl", "Wij zijn de bakker van het dorp en bakken met liefde voor onze klanten in een warme winkel. " * 3, False),
+    ("", "\u041c\u044b \u0447\u0438\u043d\u0438\u043c \u0442\u0440\u0443\u0431\u044b " * 10, False),
+    ("de", "We fix leaks for you and your family with clear prices, and our team is happy to help. " * 3, True),
+    ("en", "Espresso 3 Latte 4 Mocha 5 Bagel 3 Muffin 4 Scone 3 Cookie 2 Tart 6 Quiche 7 Sandwich 9 Soup 6 Salad 8 " * 4, True)])
+def test_other_languages_are_noticed_and_menus_are_not_one(lang, text, want):
+    s = soup(f'<html lang="{lang}"><body><p>{text}</p></body></html>')
+    assert rd.is_english(s, rd.PageText(s.body)) is want
+
+
 @pytest.mark.parametrize("url,want", [("https://form.jotform.com/1", "Jotform"), ("https://notjotform.com/x", None), ("https://docs.google.com/document/1", None),
                                       ("https://docs.google.com/forms/d/1", "Google Forms"), ("//embed.typeform.com/x", "Typeform"), ("https://squareup.com/us/en", None),
                                       ("https://example.com/?u=calendly.com", None), ("http://[x/", None)])

@@ -148,6 +148,16 @@ case("a page in Spanish", raw(page("Plomería Rivera | Plomeros en Elmhurst", DE
      "5.2", "unknown", "English")
 case("next step on inner pages", base(pages={"/about": "<h1>About</h1><p>Our history of the scheduler script</p>", "/contact": "<h1>x</h1>"}), "4.3", "flag")
 
+case("English page with a wrong language tag", raw(base()["/"].replace('lang="en"', 'lang="de"')), "5.2", "pass")
+
+# --- things site builders and Cloudflare do
+case("Cloudflare hides an email address", base(("About us</a>", 'About us</a><a href="/cdn-cgi/l/email-protection#ab12">[email&#160;protected]</a>')), "6.6", "pass", never="cdn-cgi")
+case("relative links with a base tag", base(('"/about"', '"about"'), head=HEAD + '<base href="/site/">', pages={"/site/about": "<p>call us now</p>"}), "6.6", "pass")
+case("call button right under the heading, plain header", base((f'<a href="tel:+16305550123">{OLD}</a>', ""), ("<p>Family", '<a href="tel:6305550123">Call us</a><p>Family')), "4.1", "pass")
+case("one-page site that only writes its email address", base((FORM, "hello@rivera.example"), (f'<a href="tel:+16305550123">{OLD}</a>', ""), ('<a href="/contact">Get a quote</a>', '<a href="#c">Contact</a>')),
+     "4.4", "pass", "email address")
+case("a page that is one big picture", raw('<html lang="en"><head><title>Rivera Plumbing of Elmhurst</title></head><body><img src="/a.webp" alt="All our details"></body></html>'), "4.1", "unknown", "pictures")
+
 # --- i. robots.txt
 SHUT = {"/robots.txt": (200, TXT, "User-agent: *\nDisallow: /private/\n")}
 case("disallowed contact page", base((FORM, ""), ('"/contact"', '"/private/contact"'), pages=SHUT), "4.2", "unknown", "robots.txt")
@@ -280,6 +290,7 @@ def test_forwarding_to_facebook_and_stand_in_pages_are_not_graded():
         return r.raw
     assert "stand-in" in one({"/": "<html><head><title>Welcome to nginx!</title></head><body><h1>Welcome to nginx!</h1></body></html>"})["error"]
     assert "stand-in" in one({"/": "<html><head><title>rivera.example</title></head><body><p>This domain is for sale</p></body></html>"})["error"]
+    assert "asks for a password" in one({"/": (302, {"Location": "/password"}, ""), "/password": "<title>Shop</title><form><input type='password' name='password'></form>"})["error"]
     assert "not a web page" in one({"/": (200, {"Content-Type": "application/pdf"}, b"%PDF-1.4")})["error"]
     ok = one(raw(page("Home Security Check-Ups | Access Denied Locksmiths", DESC, BODY)))
     assert ok["ok"], ok                                                       # a real page that only mentions such words
