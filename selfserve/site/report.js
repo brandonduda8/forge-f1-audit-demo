@@ -28,7 +28,8 @@
     return s;
   }
 
-  /* One plain sentence per grade (audit_pipeline.GRADE_LINES has the same ones). */
+  /* One plain sentence per grade (audit_pipeline.GRADE_LINES has the same ones), for reports from before the
+     checker sent its own: report.grade_line, which also names a problem that holds the grade down. */
   var GRADE_LINES = {
     a: "Your website does well on almost everything we could check.",
     b: "Your website is in good shape, with a few things to fix.",
@@ -41,6 +42,9 @@
     "Security and email trust": "Is your website locked, and can others send email that pretends to be from you?"
   };
   var SEVERITY_LINE = "Urgent means: fix it this week. Important means: fix it this month. A small fix can wait until you have time.";
+
+  var LINK_CARE = "Anyone who has the link to this page can open this report and your dashboard. With Monthly Monitoring, they could also cancel it there. " +
+    "So keep the link to yourself, and send people the PDF instead.";
 
   /* "We didn't spot it" is not "it isn't there" (audit_pipeline.SUGGESTION_LINE is the same sentence). */
   var SUGGESTION_LINE = "These cost you nothing in your grade. We look for the usual words and can miss yours. So look for yourself first.";
@@ -169,7 +173,7 @@
       el(doc, "div", {}, [
         el(doc, "p", { className: "score", text: C.gradeKey(data.grade) ? "Your grade: " + C.str(data.grade, 3).trim().toUpperCase() +
           (C.num(data.score) === null ? "" : " (" + C.scoreText(data.score) + " out of 100)") : "No grade this time" }),
-        el(doc, "p", { text: GRADE_LINES[C.gradeKey(data.grade)] || "We could not check enough of this website for a fair grade." + limitedWhy(rep, data) }),
+        el(doc, "p", { attrs: { "data-grade-line": "" }, text: C.gradeKey(data.grade) ? C.str(rep.grade_line, 500) || GRADE_LINES[C.gradeKey(data.grade)] : "We could not check enough of this website for a fair grade." + limitedWhy(rep, data) }),
         typeof data.final_url === "string" && data.final_url
           ? el(doc, "p", { className: "muted small", text: "Your address sent us on to " + C.str(data.final_url, 200) + ", so that is the page we checked." })
           : null,
@@ -178,6 +182,7 @@
       ])
     ]));
     head.appendChild(el(doc, "p", { className: "notice no-print", text: "Save this page as a bookmark. Your report link works for 30 days, or for as long as Monthly Monitoring is active. Lost it? Use Find my report at the bottom of any page." }));
+    head.appendChild(el(doc, "p", { className: "muted small no-print", text: LINK_CARE }));
     head.appendChild(el(doc, "div", { className: "btn-row no-print" }, [
       el(doc, "a", { className: "btn", href: pdfHref(cfg, data.pdf_url, orderId), text: "Download PDF", attrs: { rel: "noopener" } }),
       el(doc, "button", { className: "btn btn-secondary", text: "Print", attrs: { type: "button", "data-action": "print" } }),
