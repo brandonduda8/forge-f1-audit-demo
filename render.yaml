@@ -23,6 +23,8 @@ services:
         value: 3.12.7
       - key: TRUST_PROXY
         value: "1"
+      - key: TRUSTED_PROXY_HOPS     # measure it once the server runs (selfserve/LAUNCH.md, step 6); it stops people faking their address
+        sync: false
       - key: SITE_ORIGIN            # https address of the static site, e.g. https://apex-checkup.onrender.com
         sync: false
       - key: SQUARE_ENV             # sandbox while testing, production to go live

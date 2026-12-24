@@ -249,6 +249,10 @@ def test_health_notices_mail_and_missing_settings_with_real_money(sq, site, mail
     assert deep(api) == (503, ["settings"])                       # is that disk still there after a restart?
     monkeypatch.setenv("REPORT_DISK_IS_PERMANENT", "1")
     assert deep(api) == (200, [])
+    monkeypatch.setenv("TRUST_PROXY", "1")                        # behind a proxy, and anybody can make up an address
+    assert deep(api) == (503, ["settings"])
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    assert deep(api) == (200, [])
     monkeypatch.delenv("ALERT_EMAIL")
     assert deep(api) == (503, ["settings"])
     monkeypatch.setenv("ALERT_EMAIL", OWNER)

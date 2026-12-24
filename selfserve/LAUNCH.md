@@ -83,8 +83,15 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   **Actions**, pick `apex-monitor` and `apex-watch`, and press **Enable workflow**, or press **Run monitoring now** on the owner page.
 
 ## 6. Go live — this is the publish moment
-Before you start: set `TRUSTED_PROXY_HOPS` on the API (`README.md`, "Safety"). Without it, one computer can pretend to be
-thousands of visitors.
+Before you start, measure `TRUSTED_PROXY_HOPS`. Without it, one computer can pretend to be thousands of visitors, and the
+watcher reports `settings` as missing.
+- In a terminal, with your API's address and your `ADMIN_TOKEN`:
+  `curl -H "Authorization: Bearer YOUR_ADMIN_TOKEN" "https://YOUR-API/api/admin/summary?proxies=1"`
+- The answer says `"entries": N`. Set `TRUSTED_PROXY_HOPS` to that N in Render. Your computer sent none itself, so all N
+  were added on the way.
+- Check it: run it again with `-H "X-Forwarded-For: 203.0.113.9"` added. If `entries` goes up by one, the number is right.
+  If it stays the same, the host throws made-up addresses away, and the number is still right.
+- Measure it again if you ever put another service, such as Cloudflare, in front of the API.
 
 1. Developer Console → **Production**: copy the production token and location id into Render, set
    `SQUARE_ENV=production`, run `create-monitor-plan --production`, paste the new variation id, and add the

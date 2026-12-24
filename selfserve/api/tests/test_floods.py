@@ -207,6 +207,47 @@ def test_only_an_ip_address_ever_becomes_a_visitor(monkeypatch, anyone, sent, co
     assert server.client_ip(Handler) == (counts_as if "," not in sent else "127.0.0.1")
 
 
+def _ask(header, conn="198.51.100.4"):
+    from email.message import Message
+    m = Message()
+    for h in header if isinstance(header, list) else [header]:
+        m.add_header("X-Forwarded-For", h)
+    return server.client_ip(type("H", (), {"headers": m, "client_address": (conn, 1)}))
+
+
+@pytest.mark.parametrize("hops,sent,counts_as", [
+    ("1", "203.0.113.7", "203.0.113.7"),
+    ("1", "6.6.6.6, 203.0.113.7", "203.0.113.7"), ("1", "6.6.6.6,7.7.7.7,203.0.113.7", "203.0.113.7"),
+    ("2", "6.6.6.6, 203.0.113.7, 10.0.0.1", "203.0.113.7"),
+    ("1", ["6.6.6.6", "7.7.7.7, 203.0.113.7"], "203.0.113.7"), ("2", ["203.0.113.7", "10.0.0.1"], "203.0.113.7"),
+    ("2", "203.0.113.7", "198.51.100.4"), ("1", "6.6.6.6, nonsense", "198.51.100.4"), ("1", "6.6.6.6,", "198.51.100.4"),
+    ("1", "6.6.6.6, 2001:db8:1:2:aaaa::1", "2001:db8:1:2::"),
+    # not a whole number of 1 or more: exactly as before
+    ("", "6.6.6.6, 203.0.113.7", "6.6.6.6"), ("0", "6.6.6.6, 203.0.113.7", "6.6.6.6"), ("-1", "6.6.6.6, 203.0.113.7", "6.6.6.6"),
+    ("1.5", "6.6.6.6, 203.0.113.7", "6.6.6.6"), ("one", "6.6.6.6, 203.0.113.7", "6.6.6.6")])
+def test_nobody_can_fake_the_entry_our_own_proxy_wrote(monkeypatch, anyone, hops, sent, counts_as):
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", hops)
+    assert _ask(sent) == counts_as
+
+
+def test_made_up_addresses_no_longer_dodge_the_free_limit(web, monkeypatch, anyone):
+    """One computer, a new made-up address each time, behind one proxy that adds the real one."""
+    monkeypatch.setitem(server.LIMITS, "find-ip", (3, 3600))
+    ask = lambda n: call(base(web), "/api/find", {"email": "a%d@b.example" % n, "website": "x%d.example" % n},      # noqa: E731
+                         headers={PROXY: "9.9.9.%d, 203.0.113.7" % n})[0]
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "1")
+    assert [ask(n) for n in range(6)][3:] == [429] * 3
+
+
+def test_the_owner_can_measure_the_proxies(web, monkeypatch, anyone):
+    monkeypatch.setenv("ADMIN_TOKEN", "t" * 30)
+    path, me = "/api/admin/summary?proxies=1", {"Authorization": "Bearer " + "t" * 30}
+    assert call(base(web), path, headers={PROXY: "1.1.1.1"})[0] == 401
+    got = call(base(web), path, headers=dict(me, **{PROXY: "203.0.113.7, 10.0.0.1"}))[2]
+    assert (got["entries"], got["trusted"]) == (2, 0)
+    assert call(base(web), path, headers=me)[2]["entries"] == 0
+
+
 def test_huge_made_up_addresses_do_not_fill_the_memory(web, monkeypatch, anyone):
     for n in range(20):
         assert call(base(web), "/api/find", {"email": "a@b.example", "website": "x.example"}, headers={PROXY: "%d." % n + "A" * 60000})[0] in (429, 503)

@@ -42,6 +42,12 @@ Environment:
   TRUST_PROXY=1     take the client address from X-Forwarded-For (Render sets it). The first
                     entry is used: a client can fake it, so per-visitor limits alone never protect
                     anything; the per-order, per-site and overall limits do.
+  TRUSTED_PROXY_HOPS  how many proxies in front of this server each add an entry to X-Forwarded-For (a
+                    whole number, 1 or more). The entry that many places from the RIGHT is then the
+                    visitor, and nobody can fake it. Too small a number counts every visitor as one;
+                    too big lets people fake theirs. Don't guess it: measure it on the live server
+                    (LAUNCH.md, step 6). Not set: as with TRUST_PROXY alone, and with real money
+                    the "settings" part of /health?deep=1 says false until it is.
   CLIENT_IP_HEADER  optional: a header the host sets to the real client address (used first)
   FREE_WORKERS / PAID_WORKERS  concurrent checks of each kind (default 1 each)
   SQUARE_ACCESS_TOKEN, SQUARE_ENV, SQUARE_LOCATION_ID, SQUARE_WEBHOOK_SIGNATURE_KEY,
@@ -1702,7 +1708,8 @@ def status():
         waiting = any(time.time() - x["created"] > OWED_TOO_LONG_S for x in _owed.values())
     out["owed"] = not (waiting or _sweep["partial"]) or not (real or mailer.enabled())    # (practice without emails)
     if real:
-        out["settings"] = pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None and vault.chosen()
+        out["settings"] = (pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None and vault.chosen()
+                           and visitors_known())
     _last_status = {"ok": all(out.values()), "parts": out}
     return dict(_last_status)
 
@@ -1767,11 +1774,37 @@ def _emailed(oid, key=None):
         return True
 
 
+def trusted_hops():
+    """TRUSTED_PROXY_HOPS as a whole number of 1 or more, or 0 when it isn't one."""
+    raw = (os.environ.get("TRUSTED_PROXY_HOPS") or "").strip()
+    return int(raw) if re.fullmatch(r"[0-9]{1,2}", raw, re.A) else 0
+
+
+def forwarded(handler):
+    """Every entry of X-Forwarded-For, in the order it arrived; a header sent twice counts as one."""
+    all_of = getattr(handler.headers, "get_all", None)
+    got = all_of("X-Forwarded-For") if all_of else [handler.headers.get("X-Forwarded-For")]
+    return ",".join(g for g in got or [] if g).split(",") if any(got or []) else []
+
+
+def visitors_known():
+    """Can nobody make up their address? Behind a proxy that takes one of the two settings for it."""
+    return os.environ.get("TRUST_PROXY") != "1" or bool(trusted_hops() or os.environ.get("CLIENT_IP_HEADER"))
+
+
 def client_ip(handler):
     """The visitor's address, always a real one: whatever else a header says is ignored, because
-    these become keys we remember. An IPv6 connection owns 2^64 addresses, so it counts by its /64."""
+    these become keys we remember. An IPv6 connection owns 2^64 addresses, so it counts by its /64.
+
+    Every proxy adds the address it saw at the RIGHT end of X-Forwarded-For, and a visitor can only make
+    up entries to the left of that. So with TRUSTED_PROXY_HOPS=n the n-th entry from the right is the
+    one our own outermost proxy wrote, and nobody can fake it."""
     said = [handler.headers.get(os.environ.get("CLIENT_IP_HEADER") or "-") or ""]
-    if os.environ.get("TRUST_PROXY") == "1":
+    hops = trusted_hops()
+    if hops:
+        entries = forwarded(handler)
+        said.append(entries[-hops] if len(entries) >= hops else "")
+    elif os.environ.get("TRUST_PROXY") == "1":
         said.append((handler.headers.get("X-Forwarded-For") or "").split(",", 1)[0])
     for a in said + [handler.client_address[0]]:
         a = a.strip() if len(a) <= 60 else ""
@@ -1876,6 +1909,9 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             denied = admin_check(self.headers.get("Authorization"), client_ip(self))
             if denied:
                 return self._send(*denied, extra={"Vary": "Authorization"})
+            if q.get("proxies"):               # how LAUNCH.md measures TRUSTED_PROXY_HOPS; only counts, no address
+                return self._send(200, {"ok": True, "entries": len(forwarded(self)), "trusted": trusted_hops()},
+                                  extra={"Vary": "Authorization"})
             code, payload = admin_summary((q.get("days") or ["30"])[0],
                                           with_sales=(q.get("sales") or ["1"])[0] != "0")
             return self._send(code, payload, extra={"Vary": "Authorization"})

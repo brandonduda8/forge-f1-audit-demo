@@ -23,7 +23,7 @@ To see the state yourself, open `https://<your API service>/health?deep=1`. Ever
 | `checker` | A test check of your own website failed | Open your website. If it loads, press **Manual Deploy** on the API in Render, then look again |
 | `pdf` | The PDF can't be made; the report page still works | Manual Deploy on the API. If it stays, the last change broke it: go back one version (below) |
 | `owed` | Someone paid more than two hours ago and has neither a report, an email nor a refund | The server keeps trying. Look at the other parts first: one of them is usually the cause. If all others are `true`, find the payment in Square and refund it there. If you gave the money back some other way, mark the order as completed in Square: the server then leaves it alone |
-| `settings` | A setting that real sales need is missing | `LAUNCH.md`, steps 3 and 5 |
+| `settings` | A setting that real sales need is missing | `LAUNCH.md`, steps 3, 5 and 6 |
 | nothing answers at all | The API is down or was deleted | Render → the API service → **Logs**, then Manual Deploy. If the service is gone: "Build it again" below |
 
 ## Stop selling right now

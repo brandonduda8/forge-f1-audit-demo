@@ -46,8 +46,8 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
 - Email-trust checks are DNS TXT lookups to the system resolver (stdlib only, `f1-audit-product/tools/dnstxt.py`):
   SPF and DMARC on the free check, plus up to 8 common DKIM names on the paid run, within an 8-second budget.
   They never contact the website.
-- Body cap 2 MB; free check = exactly 3 requests; paid report <= 90 requests and 75 seconds, enforced by a
-  timer too, so a site that drips bytes slowly can't hold a worker. Each run is capped at 300 MB of memory.
+- Body cap 2 MB; free check = 3 addresses (redirects on the way are counted and capped at 5 more); paid report <= 90 requests and 75 seconds, enforced by a
+  timer too, so a site that drips bytes slowly can't hold a worker. Each run is capped at 240 MB of memory.
 - A homepage that answers with an HTTP error or a bot-check page is never graded; the paid run becomes refundable.
 - Each run is a separate process with no secrets in its environment and no proxy settings.
 - Payment check: the order must be at our Square location and carry our marker (`apex-checkup-v1`), have a
@@ -78,13 +78,13 @@ report.html --GET /api/report?order_id=--> API --Square: paid order, our locatio
   second, so guessing costs Square three requests a second at most. All of these together hold about half of the
   150 connections, and no order gets more than 5 requests at a time or 120 an hour.
 - **Set `TRUSTED_PROXY_HOPS` before launch.** It says how many proxies in front of the server to believe in `X-Forwarded-For`;
-  measure it on Render. Without it anyone can invent a new address for every request, so the limits "per visitor" stop
+  `LAUNCH.md` step 6 says how to measure it. Without it anyone can invent a new address for every request, so the limits "per visitor" stop
   nobody, and only the limits per order, per website and in all hold.
 - An address is only ever a real IP address (an IPv6 one counts by its /64); anything else a header says is ignored.
 
 ## Run the tests
 ```
-pip install -r requirements.txt pytest
+pip install -r requirements.txt pytest cryptography
 python -m pytest -q selfserve/api/tests selfserve/site/tests
 node selfserve/site/tests/test_render.mjs
 ```
