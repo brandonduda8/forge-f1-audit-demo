@@ -40,9 +40,9 @@ Follow `selfserve/SQUARE-KIT.md`. In short:
 5. Monthly Monitoring only partly works in Square's sandbox (Square's own staff say so). If it won't complete,
    test it in step 6 with real money and refund yourself. Don't sell it until that real test has passed.
 
-## 5. Buyer emails (needed before any real sale) and the monthly re-check
-With real Square money, checkout stays off until buyer emails really work **and** the webhook from step 3 is set up:
-that is what brings the report to a buyer who closes the tab. The server signs in to your mail provider to check, and
+## 5. Buyer emails, saved reports (both needed before any real sale) and the monthly re-check
+With real Square money, checkout stays off until buyer emails really work, finished reports can be saved **and** the
+webhook from step 3 is set up: that is what brings the report to a buyer who closes the tab. The server signs in to your mail provider to check, and
 if mail breaks later, buying switches itself off until it's back. When the provider refuses an email, the server sends
 a short test email to `ALERT_EMAIL` to find out whether it was that one email or all of them. A report link is as private as the report, so a lost
 one is only ever sent to the inbox that paid. In the sandbox you can buy without emails, except Monthly Monitoring.
@@ -57,6 +57,13 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
   4. Look at the API's log in Render. If it says "mail is not working", the word in brackets says why
      (`SMTPAuthenticationError` is a wrong login or key, `TimeoutError` a blocked port).
   Only buyers get these emails, and each one is about their own purchase.
+- **Saved reports**: Render wipes the free server's disk, so finished reports are saved elsewhere. Any S3-compatible
+  storage works. Backblaze B2 gave the first 10 GB free when this was written, and a report is far smaller than 1 MB:
+  1. Sign up at backblaze.com, choose B2, and make a **private** bucket for the reports only.
+  2. Make an **application key** that can only read and write that bucket.
+  3. In Render, on the API: `REPORT_STORE=s3`, `S3_ENDPOINT` (https:// plus the endpoint shown on the bucket),
+     `S3_REGION` (the part after `s3.`), `S3_BUCKET`, `S3_KEY_ID` and `S3_SECRET`.
+  4. Open `/health?deep=1` on the API: `storage` should say `true`. The server writes, reads and deletes a test file.
 - **If a buyer writes in about a lost link**, look the sale up in your Square Dashboard and send the link only to the
   email address on that payment, never to the address that wrote in if it's a different one.
 - **Monthly re-check**: in GitHub → repo **Settings → Secrets and variables → Actions**, add `APEX_API_BASE` and
@@ -86,7 +93,8 @@ one is only ever sent to the inbox that paid. In the sandbox you can buy without
 (renews monthly, cancel online any time, ends at the end of the paid month). Change anything that isn't true for you.
 
 ## Good to know
-- Render's free disk is wiped when the service redeploys, so a buyer's scan history on the dashboard can reset.
+- Render's free disk is wiped when the service redeploys, so a buyer's scan history on the dashboard can reset. The
+  reports themselves are saved in your storage: a report never changes and opens even when the buyer's site is down.
   Money, orders, subscriptions and each site's monthly marker are kept on Square, so sales, refunds,
   cancellations and "one email a month" are never lost.
 - Refunding a monitoring order stops its renewal first. If Square won't stop it, the refund waits.

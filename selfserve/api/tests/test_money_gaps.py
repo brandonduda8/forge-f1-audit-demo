@@ -37,8 +37,8 @@ def sq(monkeypatch, tmp_path):
     for k in PRICES + ("SQUARE_MONITOR_PLAN_VARIATION_ID", "MAIL_BACKEND", "TRUST_PROXY", "CLIENT_IP_HEADER"):
         monkeypatch.delenv(k, raising=False)
     for k, v in {"SQUARE_ACCESS_TOKEN": "EAAAfake", "SQUARE_ENV": "sandbox", "SQUARE_LOCATION_ID": LOC,
-                 "SQUARE_API_BASE": fake.base, "SELFSERVE_TEST_ALLOW_LOOPBACK": "1",
-                 "SITE_ORIGIN": "https://checkup.example"}.items():
+                 "SQUARE_API_BASE": fake.base, "REPORT_STORE": "off", "SELFSERVE_TEST_ALLOW_LOOPBACK": "1",
+                 "SITE_ORIGIN": "https://checkup.example", "APEX_DATA_DIR": str(tmp_path / "data")}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(pay, "_variation_cache", {})
     s = store_mod.Store(str(tmp_path / "data" / "apex.sqlite3"))
@@ -58,7 +58,7 @@ def fresh_server():
                   server._prewarming, server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
-        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None)     # no sweep unless a test asks
+        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
         server._status.clear()
     server.mailer._alerted.clear()
     server.jobs.clear()

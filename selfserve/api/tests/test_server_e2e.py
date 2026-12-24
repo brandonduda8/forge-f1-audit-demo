@@ -80,7 +80,7 @@ def paid_event(oid, status="COMPLETED"):
 
 
 @pytest.fixture(scope="module")
-def stack():
+def stack(tmp_path_factory):
     sq = FakeSquare()
     roof, roof_url = serve_site("example-roofing")
     plumb, plumb_url = serve_site("sample-plumbing")
@@ -101,7 +101,8 @@ def stack():
            "SQUARE_LOCATION_ID": LOC, "SQUARE_API_BASE": sq.base,
            "SQUARE_WEBHOOK_SIGNATURE_KEY": SIG_KEY, "SQUARE_WEBHOOK_URL": HOOK_URL,
            "SELFSERVE_TEST_ALLOW_LOOPBACK": "1", "LIMIT_FREE_PER_SITE": "50",
-           "LIMIT_FREE_PER_IP": "4", "PAID_WORKERS": "2"}
+           "LIMIT_FREE_PER_IP": "4", "PAID_WORKERS": "2",
+           "APEX_DATA_DIR": str(tmp_path_factory.mktemp("apexdata"))}
     proc = subprocess.Popen([sys.executable, "-I", os.path.join(API, "server.py")], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     base = f"http://127.0.0.1:{port}"

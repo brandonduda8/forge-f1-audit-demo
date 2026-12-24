@@ -611,7 +611,7 @@ def test_privacy_matches_the_decisions():
     privacy = re.sub(r"\s+", " ", read("privacy.html"))
     for words in ("We only sell while these emails work",
                   "Find my report sends the links only to that email address and never shows them on the page",
-                  "are deleted after 30 days", "best-effort basis", "money records always come from Square",
+                  "are deleted within 35 days", "saved in a private storage service we rent", "a refund deletes it", "best-effort basis", "money records always come from Square",
                   "a short note on your Square order", "holds no personal details"):
         assert words in privacy, words
 

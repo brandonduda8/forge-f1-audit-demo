@@ -5,7 +5,7 @@ Endpoints (all JSON unless noted; CORS allowed for SITE_ORIGIN only):
   GET  /health                         {"ok": true}  (the page calls this to wake a sleeping free server;
                                        it also starts a sweep for unserved buyers now and then)
   GET  /health?deep=1                  200 when everything a buyer needs works, else 503, with which part
-                                       doesn't (payments, emails, checker, pdf, owed, settings); no secrets
+                                       doesn't (payments, emails, storage, checker, pdf, owed, settings); no secrets
   POST /api/check   {"url": "..."}     free mini-check: grade, score, top 3 problem titles
   GET  /api/plans                      the plans on sale: [{"id","label","cents","kind","available"}]
                                        (monitor also has "first_cents"; it is on sale only while
@@ -51,6 +51,7 @@ Environment:
   ADMIN_TOKEN       owner token for /api/admin/*; admin is OFF unless it is at least 24 characters
   APEX_DATA_DIR     where scan history lives (store.py; a temporary disk on Render free: history is
                     best effort, while money data and the monthly-monitoring marker live in Square)
+  REPORT_STORE, S3_ENDPOINT, S3_BUCKET, S3_REGION, S3_KEY_ID, S3_SECRET   where finished reports are saved: see vault.py
   MAIL_BACKEND, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, MAIL_FROM, MAIL_REPLY_TO   see mailer.py
 """
 import hmac
@@ -76,6 +77,7 @@ import jobs  # noqa: E402
 import mailer  # noqa: E402
 import monitor  # noqa: E402
 import store as store_mod  # noqa: E402
+import vault  # noqa: E402
 
 RUNNER = os.path.join(HERE, "runner.py")
 RENDER_PDF = os.path.join(REPO, "f1-audit-product", "tools", "render_pdf.py")
@@ -91,7 +93,7 @@ ADMIN_MIN_LEN = 24
 STARTED = time.time()
 REPORT_TTL = 30 * 24 * 3600
 
-# in-memory state (lost on restart; a paid report is simply re-run)
+# in-memory state (lost on restart; finished reports are also saved, see vault.py)
 _lock = threading.Lock()
 _reports = OrderedDict()        # order_id -> {"at", "result"}
 _pdfs = OrderedDict()           # order_id -> bytes
@@ -117,6 +119,7 @@ MISSES_MAX = 2                  # after this many failed checks a paid order can
 PREWARM_DELAYS = (120, 600, 1800, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # new tries for a paid report
 PREWARM_TELL = 2                # from this retry on, a buyer whose website we couldn't check gets an email
 READY_RETRIES = (60, 300, 900, 3600, 3600, 4 * 3600, 12 * 3600, 24 * 3600)     # the "report ready" email
+SAVE_RETRIES = (30, 120, 600, 3600, 3600, 4 * 3600, 12 * 3600)
 MARK_RETRIES = (30, 120, 600, 3600, 3600)
 FIND_SLOT_S = 2.0               # every lookup takes at least this long, found or not
 FIND_QUEUE = 50                 # "find my report" requests waiting for the one worker
@@ -326,6 +329,7 @@ def _is_refunded(sid):
         return sid in _refunded
 
 
+SAVED_DOWN_MSG = "We couldn't open your saved report just now. Try again in a minute."
 REFUNDED_MSG = "This payment was refunded, so this report link no longer works."
 REFUND_STARTED_MSG = ("A refund was started for this payment but hasn't finished. Press the refund button to finish it.")
 DELIVERED_MSG = "Your report was delivered, so there is no automatic refund. If something is wrong, write to us."
@@ -379,8 +383,7 @@ def _open_report(sid):
         except pay.SquareUnavailable:
             sess = {}                        # they already have it: Square being down changes nothing
         if sess.get("refunded"):
-            _remember(_refunded, sid)
-            _forget(sid)
+            _gone(sid)
             return 402, {"ok": False, "error": REFUNDED_MSG}
         hit["checked"] = time.time()
     chase_ready_mail(sid)
@@ -394,8 +397,17 @@ def _paid_run(sid, ip):
     sess, refusal = _payment(sid)
     if refusal:
         return refusal
-    res = _built(sid)
-    if res is None:
+    known = _built(sid) is not None
+    try:
+        res = _saved(sid)
+    except vault.VaultDown:
+        if sess.get("delivered"):            # a new check could say something else than the one they saw
+            return 503, {"ok": False, "error": SAVED_DOWN_MSG}
+        res = None
+    if res is not None:
+        if not known:                        # another server made it: finish what it may not have got to
+            _follow_up(sid, sess, res)
+    else:
         with _lock:
             failed = sid in _fatal
         if not allow("paid-session", sid):
@@ -422,8 +434,7 @@ def _payment(sid):
     except pay.SquareUnavailable:
         return None, (503, {"ok": False, "error": "We couldn't confirm the payment just now. Try again in a minute."})
     if sess.get("refunded"):
-        _remember(_refunded, sid)
-        _forget(sid)
+        _gone(sid)
         return None, (402, {"ok": False, "error": REFUNDED_MSG})
     if sess.get("refund_started"):
         return None, (422, {"ok": False, "error": REFUND_STARTED_MSG, "refundable": True,
@@ -431,8 +442,49 @@ def _payment(sid):
     return sess, None
 
 
+def _saved(sid):
+    """The finished report of this order: in memory, or saved by an earlier server. None when there
+    is none. Raises VaultDown when we can't tell. The caller has checked the payment."""
+    res = _built(sid)
+    if res is None:
+        had = vault.load(sid)
+        if had:
+            res = had["result"]
+            _cache_put(_finished, sid, {"at": time.time(), "result": res})
+    return res
+
+
+def _save(sid, res, plan, replace=False):
+    """Save a finished report. Returns the one that counts: an earlier saved one wins, so a report
+    never changes. Storage trouble never keeps a report from the buyer: we save it later, and by
+    then this is the one they saw."""
+    try:
+        return vault.save(sid, res, plan, replace=replace)
+    except vault.VaultDown as e:
+        sys.stderr.write(f"a report could not be saved yet ({e})\n")
+
+        def again():
+            if not _is_refunded(sid):
+                vault.save(sid, res, plan, replace=True)
+        jobs.later("save:" + sid, again, SAVE_RETRIES)
+        return res
+
+
+def _gone(sid):
+    """This payment was refunded: forget the report, here and in the storage."""
+    _remember(_refunded, sid)
+    _forget(sid)
+
+    def drop():
+        vault.delete(sid)
+    try:
+        drop()
+    except vault.VaultDown:
+        jobs.later("drop:" + sid, drop, SAVE_RETRIES)
+
+
 def _built(sid):
-    """A finished report that is waiting to be handed over, or None."""
+    """A finished report that is waiting to be handed over, or None (this server's memory only)."""
     with _lock:
         hit = _finished.get(sid)
         if hit and time.time() - hit["at"] > FINISHED_S:
@@ -474,16 +526,23 @@ def _build(sid, sess, limit):
     with _lock:
         _fatal.pop(sid, None)
         _misses.pop(sid, None)
-    _cache_put(_finished, sid, {"at": time.time(), "result": res})
-    first = not sess.get("delivered")
     plan = plan_of(sess)
+    res = _save(sid, res, plan)
+    _cache_put(_finished, sid, {"at": time.time(), "result": res})
     # only the purchase report counts for monitoring; a buyer re-opening it later is a "view"
-    record_scan(sid, res, "report" if first else "view", plan)
+    record_scan(sid, res, "report" if not sess.get("delivered") else "view", plan)
+    _follow_up(sid, sess, res)
+    return res, None
+
+
+def _follow_up(sid, sess, res):
+    """In the background, once the report exists: start the monitoring clock, send the email.
+    Also for a saved report, in case the server that made it stopped before it got this far."""
+    first, plan = not sess.get("delivered"), plan_of(sess)
     start_state = plan == "monitor" and first and not (sess.get("monitor_state") or {}).get("last")
     if start_state or (mailer.enabled() and not sess.get("ready_mailed")):
         threading.Thread(target=_after_delivery, args=(sid, sess, res if start_state else None),
                          daemon=True).start()
-    return res, None
 
 
 def _hand_over(sid, sess, res):
@@ -564,16 +623,20 @@ def _refund(sid):
     except pay.SquareUnavailable:
         return 503, {"ok": False, "error": "We couldn't reach the payment system. Try again in a minute."}
     if sess.get("refunded"):
-        _remember(_refunded, sid)
-        _forget(sid)
+        _gone(sid)
         return 200, {"ok": True, "status": "succeeded"}
     with _lock:
         failed_at = _fatal.get(sid)
         handed_over = sid in _reports
     if handed_over or sess.get("delivered"):
         return 409, {"ok": False, "error": DELIVERED_MSG}
-    if _built(sid) is not None:
-        return 409, {"ok": False, "error": READY_MSG}
+    if not sess.get("refund_started"):       # (a refund that has begun is finished, whatever turned up since)
+        try:
+            ready = _saved(sid) is not None
+        except vault.VaultDown:              # there may be one: don't refund on a guess
+            return 503, {"ok": False, "error": "We couldn't check your order just now. Try again in a minute."}
+        if ready:
+            return 409, {"ok": False, "report_possible": True, "error": READY_MSG}
     if not failed_at and not sess.get("refund_started"):
         # e.g. the server restarted: confirm the site is still unreachable first
         res = run_checkup("light", sess["website"], pool="paid")
@@ -607,8 +670,7 @@ def _refund(sid):
                                           + (" Your monthly plan is already cancelled." if stopped_now else "")}
     except pay.SquareUnavailable:            # it may or may not have gone through: keep the claim
         return 503, {"ok": False, "error": "The refund didn't go through just now. Try again in a minute."}
-    _remember(_refunded, sid)
-    _forget(sid)
+    _gone(sid)
     return 200, {"ok": True, "status": status}
 
 
@@ -802,13 +864,14 @@ def _email_links(email, want):
 def can_sell(plan):
     """Real money is only taken while a buyer who closes the tab still gets what they paid for:
     Square's payment notice starts the report, and our email brings the link. So with production
-    Square both must work, not just be switched on, and the owner's own address must be set, to
-    hear about trouble. Practice mode (Square sandbox) needs neither,
+    Square both must work, not just be switched on, the finished report must be saved where a
+    restart can't lose it, and the owner's own address must be set, to hear about trouble. Practice mode (Square sandbox) needs neither,
     except for Monthly Monitoring, whose buyers must always get the terms and cancel link."""
     if os.environ.get("SELLING", "on").strip().lower() == "off":      # the owner's stop button
         return False
     if pay.env_name() == "production":
-        return pay.webhook_ready() and bool(mailer.owner()) and mailer.works()
+        return (pay.webhook_ready() and bool(mailer.owner()) and vault.chosen()
+                and mailer.works() and vault.works())
     return plan != "monitor" or mailer.works()
 
 
@@ -974,6 +1037,7 @@ def _monitor_result(sid, res):
                 return False
         except (pay.PaymentError, pay.SquareUnavailable):
             return False
+        res = _save(sid, res, "monitor", replace=True)
         _cache_put(_reports, sid, {"at": time.time(), "checked": time.time(), "result": res, "plan": "monitor"})
         with _lock:
             _pdfs.pop(sid, None)
@@ -1113,7 +1177,7 @@ def send_check_trouble(order_id):
             sess = pay.get_paid_order(order_id)
             to = (sess.get("buyer_email") or "").strip()
             if (sess.get("refunded") or sess.get("refund_started") or sess.get("delivered") or sess.get("ready_mailed")
-                    or sess.get("trouble_mailed") or _built(order_id) is not None or not mailer.valid_address(to)):
+                    or sess.get("trouble_mailed") or _saved(order_id) is not None or not mailer.valid_address(to)):
                 return True
             if not mailer.works():
                 return False
@@ -1144,8 +1208,14 @@ def prewarm(order_id):
             sess, refusal = _payment(order_id)
             if refusal:
                 return refusal[0] != 503 and not refusal[1].get("unpaid")
-            if _cached(order_id) is None and _built(order_id) is None:
-                if not sess.get("delivered"):
+            if _cached(order_id) is None and _built(order_id) is None and not sess.get("delivered"):
+                try:
+                    res = _saved(order_id)
+                except vault.VaultDown:
+                    res = None               # nobody has seen a report yet, so a new one changes nothing
+                if res is not None:
+                    _follow_up(order_id, sess, res)
+                else:
                     if not allow("prewarm", order_id):
                         return False
                     _, refusal = _build(order_id, sess, "prewarm")
@@ -1216,7 +1286,7 @@ def _prewarm_round(order_id, tries, checked):
 SWEEP_EVERY_S = 1800            # /health starts one when the last is older than this
 SWEEP_MAX = 20                  # orders taken up per sweep
 _sweep_lock = threading.Lock()
-_sweep = {"at": 0.0, "tried": 0.0, "owed": None, "oldest": None}
+_sweep = {"at": 0.0, "tried": 0.0, "owed": None, "oldest": None, "purged": 0.0}
 
 
 def sweep():
@@ -1240,6 +1310,12 @@ def sweep():
                     chase_ready_mail(row["order_id"])
             else:
                 start_prewarm(row["order_id"])
+        if now - _sweep["purged"] > 86400:
+            _sweep["purged"] = now
+            try:
+                vault.purge(now)
+            except vault.VaultDown as e:
+                sys.stderr.write(f"old reports could not be deleted ({e})\n")
         if rows:
             sys.stderr.write("sweep: " + " ".join(f"{k}={v}" for k, v in counts.items()) + "\n")
         return counts
@@ -1267,7 +1343,7 @@ def maybe_sweep():
 
 # ------------------------------------------------- is everything a buyer needs working?
 
-CHECK_KEEP_S = {"payments": 120, "emails": 60, "checker": 1500, "pdf": 6 * 3600}
+CHECK_KEEP_S = {"payments": 120, "emails": 60, "storage": 60, "checker": 1500, "pdf": 6 * 3600}
 OWED_TOO_LONG_S = 2 * 3600      # someone paid this long ago and still has nothing
 _status = {}                    # part -> {"ok", "at"}
 _status_lock = threading.Lock()
@@ -1291,7 +1367,8 @@ def _pdf_works():
         return False
 
 
-PARTS = {"payments": lambda: pay.ping(), "emails": lambda: mailer.works(), "checker": _checker_works, "pdf": _pdf_works}
+PARTS = {"payments": lambda: pay.ping(), "emails": lambda: mailer.works(),
+         "storage": lambda: vault.works(), "checker": _checker_works, "pdf": _pdf_works}
 
 
 def status():
@@ -1322,7 +1399,7 @@ def status():
     oldest = _sweep["oldest"]
     out["owed"] = not (oldest and time.time() - oldest > OWED_TOO_LONG_S)
     if real:
-        out["settings"] = pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None
+        out["settings"] = pay.webhook_ready() and bool(mailer.owner()) and admin_token() is not None and vault.chosen()
     return {"ok": all(out.values()), "parts": out}
 
 
@@ -1331,6 +1408,8 @@ PART_HELP = {
                 "Check status.squareup.com, then the SQUARE_ settings in Render.",
     "emails": "The mail server doesn't take our emails, so buying is switched off. Check your mail provider, then the "
               "SMTP_ settings in Render.",
+    "storage": "Finished reports can't be saved, so buying is switched off. Reports still open, but a restart could "
+               "lose the newest ones. Check your storage provider, then the S3_ settings in Render.",
     "checker": "A test check of your own website failed. Open the site yourself; if it loads, look at the API's log in Render.",
     "pdf": "The PDF version of the report can't be made. The report page still works. Look at the API's log in Render.",
 }
@@ -1588,6 +1667,10 @@ def check_startup():
     if pay.env_name() == "production" and not mailer.enabled():
         sys.stderr.write("warning: buyer emails are off, so checkout stays off with production Square "
                          "(a buyer who closes the tab could not get the report back)\n")
+    if not vault.chosen():
+        sys.stderr.write("warning: REPORT_STORE is not set, so finished reports are only on this server's own disk"
+                         + (" and nothing is on sale\n" if pay.env_name() == "production" else "\n"))
+    threading.Thread(target=vault.works, daemon=True).start()
     if mailer.enabled():
         threading.Thread(target=mailer.works, daemon=True).start()     # so the first visitor doesn't wait for it
     maybe_sweep()                              # whatever the last server didn't finish

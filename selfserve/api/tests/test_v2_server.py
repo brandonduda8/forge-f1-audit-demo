@@ -199,8 +199,9 @@ class FakePay:
 
 
 @pytest.fixture(autouse=True)
-def _quick(monkeypatch):
-    """No 2-second pauses between monitored sites in tests; fresh in-memory server marks."""
+def _quick(monkeypatch, tmp_path):
+    """No 2-second pauses between monitored sites in tests; fresh in-memory server marks and saved reports."""
+    monkeypatch.setenv("APEX_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(monitor, "PAUSE_BETWEEN_S", 0)
     monkeypatch.setattr(server, "FIND_SLOT_S", 0)
     mailer._alerted.clear()
@@ -209,7 +210,7 @@ def _quick(monkeypatch):
                   server._sending, server._unsure):
             d.clear()
         server._paid_waiting = 0
-        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None)     # no sweep unless a test asks
+        server._sweep.update(at=0.0, tried=time.time(), owed=None, oldest=None, purged=time.time())     # no sweep unless a test asks
     server.jobs.clear()
     yield
 
@@ -1156,7 +1157,8 @@ def test_monitoring_diff_uses_the_emailed_baseline_from_square(fake, capture_mai
     st.close()
 
 
-def test_buyer_report_views_do_not_reset_the_monitoring_clock(api, db, fake):
+def test_buyer_report_views_do_not_reset_the_monitoring_clock(api, db, fake, monkeypatch):
+    monkeypatch.setenv("REPORT_STORE", "off")             # so each visit after a restart checks again
     code, _, _ = call(api["base"], "/api/report?order_id=" + OID_MON)            # the purchase report
     assert code == 200 and wait_for(lambda: fake.state_writes)
     assert len(fake.state_writes) == 1 and fake.state_writes[0][2] is None
@@ -1337,6 +1339,7 @@ def real_money(monkeypatch):
     monkeypatch.setenv("SQUARE_WEBHOOK_SIGNATURE_KEY", "k" * 22)
     monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
     monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
+    monkeypatch.setenv("REPORT_STORE", "disk")
     monkeypatch.delenv("SELFSERVE_TEST_ALLOW_LOOPBACK", raising=False)
 
 
@@ -1502,8 +1505,8 @@ def test_many_visitors_cause_one_mail_check(smtp):
     assert smtp.commands.count("STARTTLS") == 1 and mailer.works()
 
 
-@pytest.mark.parametrize("missing", ["SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL", "ALERT_EMAIL"])
-def test_no_real_sale_without_payment_notices_or_an_owner_to_alert(api, smtp, real_money, monkeypatch, missing, capsys):
+@pytest.mark.parametrize("missing", ["SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL", "ALERT_EMAIL", "REPORT_STORE"])
+def test_no_real_sale_while_a_setting_a_buyer_depends_on_is_missing(api, smtp, real_money, monkeypatch, missing, capsys):
     """Without them, a buyer who closes the tab right after paying gets no report and no email."""
     monkeypatch.delenv(missing)
     assert on_sale(api) == ([], 503)

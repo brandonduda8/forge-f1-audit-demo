@@ -25,6 +25,8 @@ OWNER = "owner@apex.example"
 def mail(sq, monkeypatch):                                                                   # noqa: F811
     for k, v in {"MAIL_BACKEND": "capture", "MAIL_FROM": "checkup@apex.example", "ALERT_EMAIL": OWNER}.items():
         monkeypatch.setenv(k, v)
+    if os.environ["REPORT_STORE"] == "off":                       # (the storage tests bring their own)
+        monkeypatch.setenv("REPORT_STORE", "disk")
     monkeypatch.setattr(server, "PREWARM_DELAYS", (0.05,) * 6)
     monkeypatch.setattr(server, "READY_RETRIES", (0.05,) * 6)
     monkeypatch.setattr(server, "REFUND_LATER", (0.05,) * 8)
@@ -40,6 +42,7 @@ def to(mail, who):
 def restart(tmp_path, n=[0]):
     """A new server on a wiped disk: Render's free plan does this whenever it likes."""
     n[0] += 1
+    os.environ["APEX_DATA_DIR"] = str(tmp_path / ("wiped%d" % n[0]))
     store_mod.set_default(store_mod.Store(str(tmp_path / ("wiped%d" % n[0]) / "apex.sqlite3")))
     fresh_server()
 
@@ -63,6 +66,7 @@ def test_a_restart_right_after_the_payment_notice_loses_nobody(sq, site, mail, t
     assert server.sweep() == {"owed": 1, "report": 1, "email": 0, "refund": 0}
     assert wait_for(lambda: to(mail, "buyer@example.com"))
     assert to(mail, "buyer@example.com") == ["Your website checkup for bobs-roofing.example is ready"]
+    assert wait_for(lambda: sq.orders[o]["metadata"].get("apex_ready_mailed") == "1")
     assert outcome(sq, o) == ""                                   # nobody opened it yet
     for _ in range(3):                                            # and the next servers know it's done
         restart(tmp_path)
@@ -75,6 +79,7 @@ def test_a_site_that_cannot_be_checked_means_one_email_whatever_restarts(sq, sit
     site.up = False
     assert server.sweep()["report"] == 1
     assert wait_for(lambda: len(mail) == 2) and quiet()
+    assert wait_for(lambda: any(o["metadata"].get("apex_ready_mailed") == "trouble" for o in sq.orders.values()))
     assert to(mail, "buyer@example.com") == ["We couldn't finish the check of bobs-roofing.example yet"]
     assert to(mail, OWNER) == ["Checkup alert: Someone paid and has no report yet."]
     body = [m for m in mail if m["To"] == OWNER][0].get_content()
@@ -235,10 +240,14 @@ def test_health_notices_mail_and_missing_settings_with_real_money(sq, site, mail
     monkeypatch.setenv("SQUARE_WEBHOOK_URL", "https://api.example/api/square/webhook")
     monkeypatch.setenv("ADMIN_TOKEN", "a" * 30)
     monkeypatch.setattr(pay, "_api_base", lambda env: sq.base)
+    monkeypatch.setenv("REPORT_STORE", "disk")
     assert deep(api) == (200, [])
     monkeypatch.delenv("ALERT_EMAIL")
     assert deep(api) == (503, ["settings"])
     monkeypatch.setenv("ALERT_EMAIL", OWNER)
+    monkeypatch.delenv("REPORT_STORE")
+    assert deep(api) == (503, ["settings"])
+    monkeypatch.setenv("REPORT_STORE", "disk")
     monkeypatch.setenv("MAIL_BACKEND", "off")
     assert deep(api) == (503, ["emails"])
 
