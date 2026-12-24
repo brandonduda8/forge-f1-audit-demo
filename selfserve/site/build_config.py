@@ -9,8 +9,6 @@ Reads these environment variables:
                                 page replaces it with the price from GET /api/plans once that answers
   APEX_SUPPORT_EMAIL  required  address for refund and privacy requests, shown on the legal
                                 pages (a buyer must always have a way to reach the seller)
-  APEX_EMAILS         optional  "on" when the API sends buyer emails (MAIL_BACKEND=smtp), so the
-                                pages may mention them; default "off" (the pages then don't)
   APEX_SITE_ORIGIN    optional  https origin the site is served at, e.g. https://checkup.example.com.
                                 With --publish it adds canonical links, sitemap.xml and the robots.txt
                                 Sitemap line. Unset: no canonical links and no sitemap.
@@ -40,7 +38,6 @@ EXAMPLE = {
     "checkout": True,
     "price": "$29",
     "supportEmail": "support@example.invalid",
-    "emails": False,
 }
 
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
@@ -91,7 +88,6 @@ def build(env):
     api = api.rstrip("/")
 
     checkout = _on_off(env, "APEX_CHECKOUT", "on")
-    emails = _on_off(env, "APEX_EMAILS", "off")
 
     price = (env.get("APEX_PRICE") or "$29").strip()
     if len(price) > 20 or any(c in price for c in "<>\"'`\\"):
@@ -103,7 +99,7 @@ def build(env):
     if not EMAIL_RE.match(email):
         raise ConfigError("APEX_SUPPORT_EMAIL does not look like an email address.")
 
-    return {"apiBase": api, "checkout": checkout, "price": price, "supportEmail": email, "emails": emails}
+    return {"apiBase": api, "checkout": checkout, "price": price, "supportEmail": email}
 
 
 def site_origin(env):

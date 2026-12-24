@@ -413,7 +413,26 @@ def test_cli_doctor_square_down(sq, monkeypatch):
     assert code == 1 and "could not reach Square" in out and TOKEN not in out
 
 
+def test_cli_doctor_says_what_keeps_real_sales_off(sq, var, monkeypatch):
+    monkeypatch.setenv("SQUARE_ENV", "production")
+    monkeypatch.setattr(pay, "_api_base", lambda env: os.environ["SQUARE_API_BASE"])
+    code, out = run_cli("doctor")
+    assert code == 1 and "FAIL SQUARE_WEBHOOK_URL is not set (so nothing is on sale)" in out
+    assert "FAIL buyer emails are off (MAIL_BACKEND), so nothing is on sale" in out
+    assert "NOTE nothing is on sale yet" in run_cli("plans")[1]
+    for k, v in (("MAIL_BACKEND", "smtp"), ("MAIL_FROM", "a@b.example"), ("SITE_ORIGIN", "https://checkup.example")):
+        monkeypatch.setenv(k, v)
+    assert "FAIL buyer emails need SMTP_HOST" in run_cli("doctor")[1]
+    monkeypatch.setenv("SMTP_HOST", "127.0.0.1")
+    monkeypatch.setenv("SMTP_PORT", "9")
+    monkeypatch.setenv("SMTP_PASSWORD", "smtp-secret-pw")
+    out = run_cli("doctor")[1]
+    assert "FAIL the mail server doesn't let us in (ConnectionRefusedError)" in out and "smtp-secret" not in out
+
+
 def test_cli_plans(sq, var, monkeypatch):
+    assert "monitor  $29.00 a month" in run_cli("plans")[1] and "hidden until buyer emails work" in run_cli("plans")[1]
+    monkeypatch.setattr(square_cli.mailer, "works", lambda: True)
     code, out = run_cli("plans")
     assert code == 0
     assert "checkup  $29.00" in out and "pro      $79.00" in out and "monitor  $29.00 a month" in out
@@ -732,7 +751,7 @@ def test_find_monitor_orders_has_no_30_day_limit(sq, var):
     sq.subscribe("sub-find-ended", cust, variation=var, created=now - 200 * DAY + 50, status="CANCELED",
                  charged_through_date=_day(-100), canceled_date=_day(-100))                  # long over
     sq.add(oid("MONREF"), "https://refunded.example/", plan="monitor", amount=2900, created=now - 3 * DAY,
-           customer_id=cust, refund_cents=2900)
+           customer_id=cust, refund_cents=2900, email="Owner@shop.example")
     sq.subscribe("sub-find-refnd", cust, variation=var, created=now - 3 * DAY + 50)
     sq.add(oid("NOTMINE"), "https://else.example/", plan="monitor", amount=2900, created=now - 50 * DAY,
            customer_id=other)
@@ -745,6 +764,17 @@ def test_find_monitor_orders_has_no_30_day_limit(sq, var):
     assert pay.find_monitor_orders("nobody@shop.example", now=now) == []
     with pytest.raises(pay.PaymentError):
         pay.find_monitor_orders("not an email")
+
+
+def test_find_monitor_orders_goes_by_who_paid_not_by_the_profile(sq, var):
+    """A profile's address can be edited, or shared by two people: the link goes to who paid."""
+    sq.add_customer("CUSTSHARED001", "newowner@shop.example")
+    for name, email in (("PAIDBYOLD", "oldowner@shop.example"), ("NOADDRESS", "")):
+        sq.add(oid(name), "https://shop.example/", plan="monitor", amount=2900,
+               created=time.time() - (50 if email else 40) * DAY, customer_id="CUSTSHARED001", email=email)
+        sq.subscribe("sub-shared-" + name.lower(), "CUSTSHARED001", variation=var,
+                     created=time.time() - (50 if email else 40) * DAY + 50)
+    assert [f["order_id"] for f in pay.find_monitor_orders("newowner@shop.example")] == [oid("NOADDRESS")]
 
 
 def test_find_monitor_orders_without_a_plan(sq):

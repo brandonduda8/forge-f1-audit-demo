@@ -250,15 +250,57 @@ test("report page: takes Square's orderId, or the order saved before checkout", 
   assert.equal(calls[0].url, "https://api.example.test/api/report?order_id=" + SID);
   assert.deepEqual(w.history.replaced, ["report.html?order_id=" + SID]);   // a clean link to bookmark
   mockFetch({ "/api/report?": { status: 200, body: REPORT } });
-  w = win("", { apexLastOrder: SID });
+  w = win("", { apexLastOrder: SID + " " + Date.now() });
   R.init(page(["report-status", "report-root"]), w);
   await tick();
   assert.equal(calls[0].url, "https://api.example.test/api/report?order_id=" + SID);
+  for (const saved of ["<bad>", "<bad> " + Date.now(), SID]) {
+    mockFetch({ "/api/report?": { status: 200, body: REPORT } });
+    w = win("", { apexLastOrder: saved });
+    R.init(page(["report-status", "report-root"]), w);
+    await tick();
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("a shared computer doesn't keep the last buyer's report", async () => {
+  // once the report has loaded, the saved order is gone: report.html alone opens nothing
   mockFetch({ "/api/report?": { status: 200, body: REPORT } });
-  w = win("", { apexLastOrder: "<bad>" });
+  let w = win("", { apexLastOrder: SID + " " + Date.now() });
+  R.init(page(["report-status", "report-root"]), w);
+  await tick();
+  assert.equal(w.localStorage.map.size, 0);
+  // while it's still being built it stays, so a reload works
+  mockFetch({ "/api/report?": { status: 503, body: { ok: false, error: "still being built" } } });
+  w = win("", { apexLastOrder: SID + " " + Date.now() });
+  R.init(page(["report-status", "report-root"]), w);
+  await tick();
+  assert.equal(w.localStorage.map.size, 1);
+  // and a checkout that was never finished is forgotten after a day
+  mockFetch({ "/api/report?": { status: 200, body: REPORT } });
+  w = win("", { apexLastOrder: SID + " " + (Date.now() - 25 * 3600 * 1000) });
   R.init(page(["report-status", "report-root"]), w);
   await tick();
   assert.equal(calls.length, 0);
+  assert.equal(w.localStorage.map.size, 0);
+});
+
+test("index: when nothing is on sale, no page offers to sell it", async () => {
+  const off = { ok: true, plans: ["checkup", "pro", "monitor"].map((id) => ({ id, label: id, cents: 2900, kind: "one_time", available: false })) };
+  mockFetch({ "/health": { status: 200, body: {} }, "/api/plans": { status: 200, body: off }, "/api/check": { status: 200, body: { ok: true, site: "example.com", score: 70, grade: "C", top: [{ title: "Slow", severity: "HIGH" }] } } });
+  const n = pricingNodes(), d = pricingPage(n);
+  A.init(d, win(""));
+  await tick();
+  assert.equal(d.getElementById("pay-unavailable").hidden, false);
+  assert.equal(n.checkup.btn.disabled, true);
+  assert.equal(n.checkup.note.hidden, true, "one message, not one per plan");
+  d.getElementById("site-url").value = "example.com";
+  d.getElementById("check-form").submit();
+  await tick();
+  const res = d.getElementById("check-result");
+  assert.equal(res.hidden, false);
+  assert.equal(res.querySelector("[data-buy-checked]"), null);
+  assert.ok(!/You pay on Square/.test(res.textContent));
 });
 
 test("report page: 200 renders report, print button works", async () => {
@@ -373,7 +415,7 @@ test("index: wakes server, enables Buy, runs the free check, buys the checked si
   const co = calls.find((c) => c.url.endsWith("/api/checkout"));
   assert.deepEqual(JSON.parse(co.body), { url: "example.com", plan: "checkup" });
   assert.deepEqual(w.location.assigned, ["https://sandbox.square.link/u/AbC123"]);
-  assert.equal(w.localStorage.map.get("apexLastOrder"), SID);
+  assert.equal(w.localStorage.map.get("apexLastOrder").split(" ")[0], SID);
 });
 
 test("index: price-box Buy needs a website and refuses a checkout URL that isn't Square's", async () => {
@@ -457,7 +499,6 @@ function pricingNodes() {
   n.renew = mk("span", { "data-plan-price": "monitor" }, "$19");
   n.monitor.card.appendChild(n.renew);
   n.ifNo = mk("p", { "data-if-no-plan": "monitor", hidden: "" });
-  n.ifEmails = mk("li", { "data-if-emails": "", hidden: "" });
   return n;
 }
 function pricingPage(n) {
@@ -465,7 +506,7 @@ function pricingPage(n) {
   form.appendChild(mk("input", { id: "buy-url" }));
   for (const id of ["checkup", "pro", "monitor"]) form.appendChild(n[id].card);
   return page(["check-form", "site-url", "check-btn", "check-status", "check-result", "buy-status", "pay-unavailable"],
-    [form, n.ifNo, n.ifEmails, mk("section", { id: "price" })]);
+    [form, n.ifNo, mk("section", { id: "price" })]);
 }
 
 test("money is shown as dollars from cents", () => {
@@ -560,14 +601,11 @@ test("index: plans request failing keeps monitor hidden and Pro off", async () =
   assert.equal(n.monitor.card.hidden, true);
   assert.equal(n.pro.btn.disabled, true);
   assert.equal(n.checkup.btn.disabled, false);
-  assert.equal(n.ifEmails.hidden, true, "emails aren't mentioned unless APEX_EMAILS is on");
   mockFetch({ "/health": { status: 200, body: {} }, "/api/plans": { status: 404, body: { ok: false } } });
   const m = pricingNodes();
-  const w = win(""); w.APEX_CONFIG.emails = true;
-  A.init(pricingPage(m), w);
+  A.init(pricingPage(m), win(""));
   await tick();
   assert.equal(m.monitor.card.hidden, true);
-  assert.equal(m.ifEmails.hidden, false);
 });
 
 test("startCheckout refuses a malformed plan without a request", async () => {

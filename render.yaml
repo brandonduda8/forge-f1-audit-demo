@@ -47,12 +47,12 @@ services:
         sync: false
       - key: ADMIN_TOKEN            # your owner page password, 24+ random characters; admin is off without it
         sync: false
-      - key: MAIL_BACKEND           # off until you send buyers their emails; with production Square nothing is sold until this is smtp
+      - key: MAIL_BACKEND           # off, or smtp once the values below are set; with production Square nothing is sold until these emails work
         value: "off"
-      - key: SMTP_HOST              # only when MAIL_BACKEND=smtp
+      - key: SMTP_HOST              # only when MAIL_BACKEND=smtp; must accept mail on SMTP_PORT, e.g. smtp-relay.brevo.com
         sync: false
-      - key: SMTP_PORT
-        value: "587"
+      - key: SMTP_PORT              # Render's free servers block 25, 465 and 587; Brevo (free plan) also takes mail on 2525
+        value: "2525"
       - key: SMTP_USER
         sync: false
       - key: SMTP_PASSWORD
@@ -90,5 +90,3 @@ services:
         sync: false
       - key: APEX_SITE_ORIGIN       # optional: the site's https address; adds canonical links and sitemap.xml for search
         sync: false
-      - key: APEX_EMAILS            # "on" only when the API's MAIL_BACKEND=smtp, so the pages never promise an email that won't come
-        value: "off"

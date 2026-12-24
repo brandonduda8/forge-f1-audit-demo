@@ -82,7 +82,8 @@
     if (when) wrap.appendChild(el(doc, "p", { className: "muted small", text: "Measured " + when + " from your live site." }));
 
     var cta = el(doc, "div", { className: "btn-row" });
-    if (cfg && cfg.payOk) {
+    var canBuy = !!(cfg && cfg.payOk && cfg.sellsCheckup !== false);
+    if (canBuy) {
       cta.appendChild(el(doc, "button", {
         className: "btn",
         text: "Get the full report for " + site + " — " + cfg.price,
@@ -94,7 +95,7 @@
     }
     wrap.appendChild(cta);
     wrap.appendChild(el(doc, "p", { className: "status", attrs: { "data-buy-status": "", hidden: "" } }));
-    wrap.appendChild(el(doc, "p", {
+    if (canBuy) wrap.appendChild(el(doc, "p", {
       className: "muted small",
       text: "You pay on Square's secure checkout page. We never see your card details."
     }));
@@ -109,6 +110,10 @@
      (the request failed), keep the one-time checkup and switch the rest off. */
   function applyPlans(doc, plans, cfg) {
     var ids = Object.keys(C.PLAN_NAMES);
+    var anything = !plans || ids.some(function (id) { return !!(plans[id] && plans[id].available); });
+    cfg.sellsCheckup = plans ? !!(plans.checkup && plans.checkup.available) : true;
+    var payNote = doc.getElementById("pay-unavailable");
+    if (payNote) payNote.hidden = cfg.payOk && anything;
     ids.forEach(function (id) {
       var p = plans ? plans[id] : null;
       var known = !!(p && p.cents);
@@ -117,7 +122,7 @@
       if (price) each(doc, '[data-plan-price="' + id + '"]', function (n) { n.textContent = price; });
       each(doc, '[data-plan-card="' + id + '"]', function (n) { n.hidden = id === "monitor" && !available; });
       each(doc, '[data-buy-plan="' + id + '"]', function (n) { n.disabled = !(cfg.payOk && available); });
-      each(doc, '[data-plan-unavailable="' + id + '"]', function (n) { n.hidden = available || !cfg.payOk; });
+      each(doc, '[data-plan-unavailable="' + id + '"]', function (n) { n.hidden = available || !cfg.payOk || !anything; });
       each(doc, '[data-if-plan="' + id + '"]', function (n) { n.hidden = !available; });
       each(doc, '[data-if-no-plan="' + id + '"]', function (n) { n.hidden = available; });
     });
@@ -158,7 +163,6 @@
     }
 
     Array.prototype.forEach.call(doc.querySelectorAll("[data-price]"), function (n) { n.textContent = cfg.price; });
-    each(doc, "[data-if-emails]", function (n) { n.hidden = !cfg.emails; });
     var payNote = doc.getElementById("pay-unavailable");
     if (payNote) payNote.hidden = cfg.payOk;
     var pricingHref = doc.getElementById("price") ? "#price" : "index.html#price";
@@ -182,7 +186,7 @@
         if (usesPlans(doc)) { if (plansKnown) applyPlans(doc, plansNow, cfg); else initialButtons(); }
         var bb = doc.getElementById("buy-btn");
         if (bb && !usesPlans(doc)) bb.disabled = !cfg.payOk;
-        each(doc, "[data-buy-checked]", function (n) { n.disabled = !cfg.payOk; });
+        each(doc, "[data-buy-checked]", function (n) { n.disabled = !(cfg.payOk && cfg.sellsCheckup !== false); });
         [doc.getElementById("buy-status")].concat(Array.prototype.slice.call(doc.querySelectorAll("[data-buy-status]")))
           .forEach(function (n) { if (n) { n.hidden = true; n.textContent = ""; } });
       });

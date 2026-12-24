@@ -71,7 +71,8 @@ This creates one subscription plan in your Square catalog, "Apex Forge Monthly M
 sandbox first.) The last line the command prints is the plan **variation id**.
 Copy it into Render as `SQUARE_MONITOR_PLAN_VARIATION_ID`, then save. Run `doctor` again. It should now say
 "Monthly Monitoring plan found: $29.00 a month". The Monthly Monitoring option appears on the site only after this
-step, and only while buyer emails are switched on (the buyer needs a copy of the renewal terms and the cancel link).
+step, and only while buyer emails work (the buyer needs a copy of the renewal terms and the cancel link; see
+`LAUNCH.md`, step 5).
 
 If you change a monitoring price later, or a plan's shape no longer matches your settings (one price vs. an intro
 price), `doctor` shows a FAIL line. Run `create-monitor-plan --force` to make a plan at the new prices, then paste
@@ -107,7 +108,9 @@ Save the subscription, then copy its **Signature key**. In Render, add two setti
 - `SQUARE_WEBHOOK_SIGNATURE_KEY`: the signature key
 - `SQUARE_WEBHOOK_URL`: the exact URL you entered above, character for character
 
-Run `doctor` once more. If you skip webhooks, everything still works, but a report only starts building once the buyer lands on the report page.
+Run `doctor` once more. In the sandbox you can skip webhooks: a report then only starts building once the buyer lands on
+the report page. With production Square nothing is sold without them, because a buyer who closes the tab after paying
+would get no report and no email.
 
 ## 6. Try it in sandbox
 
@@ -124,7 +127,9 @@ When sandbox works, do the same steps with **Production** selected in the Develo
    because this creates a real plan. Paste the new variation id into Render. Sandbox and production ids are
    different, so the sandbox variation id won't work in production.
 4. Add the production webhook subscription with the same five events. Put its signature key into Render.
-5. Run `doctor` until there are no FAIL lines.
+5. Set up buyer emails (`LAUNCH.md`, step 5). Until they and the webhook work, the site sells nothing.
+6. Run `doctor` until there are no FAIL lines. It checks the settings in your own terminal, so export the webhook and
+   mail settings there too, or expect FAIL lines for the ones you left out.
 
 ## How it works (short)
 

@@ -5,7 +5,7 @@
 
   var C = (typeof module !== "undefined" && module.exports) ? require("./common.js") : window.ApexCommon;
   var EMAILED_MESSAGE = "We've emailed the links to that address if we found any. It can take a few minutes; check your spam folder too. " +
-    "Use the email you typed at checkout.";
+    "Use the email you typed at checkout. We send at most two of these an hour for one website.";
 
   function init(doc, win) {
     var cfg = C.getConfig(win);

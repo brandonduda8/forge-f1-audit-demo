@@ -13,7 +13,8 @@ Plans (PLANS below; prices come from env, never from the browser):
                      MONITOR_FIRST_CENTS, then MONITOR_PRICE_CENTS); Square's checkout documents only
                      one paid phase, so that option is unconfirmed (doctor warns).
   "monitor" is offered only when SQUARE_MONITOR_PLAN_VARIATION_ID is set (the server also
-  hides it unless buyer emails are on).
+  hides it unless buyer emails work, and with production Square sells nothing at all until
+  buyer emails and the webhook work: see server.can_sell).
 
 * create_checkout(website, redirect_url, plan): POST /v2/online-checkout/payment-links.
   One-time plans send an order WE price, with the website and plan on the order's
@@ -123,10 +124,6 @@ class PaymentPending(PaymentError):
     """Paid by a method that takes days to clear (a bank transfer). Not usable yet."""
 
 
-class NoSubscription(Exception):
-    """Square answered, and no subscription can be tied to this order without guessing."""
-
-
 class SquareUnavailable(Exception):
     """Square could not be reached or gave an answer we can't act on, or the server is not configured."""
 
@@ -176,6 +173,12 @@ def plan_info(plan_id):
     return {"id": plan_id, "label": p["label"], "cents": cents, "first_cents": first,
             "kind": p["kind"], "mode": p["mode"],
             "available": plan_id != "monitor" or bool(monitor_variation_id())}
+
+
+def webhook_ready():
+    """Square can tell us about payments: without that, a buyer who closes the tab right after
+    paying gets no report and no email."""
+    return bool(os.environ.get("SQUARE_WEBHOOK_SIGNATURE_KEY") and os.environ.get("SQUARE_WEBHOOK_URL"))
 
 
 def public_plans():
@@ -1297,6 +1300,9 @@ def find_monitor_orders(email, now=None):
             except PaymentError:
                 continue
             seen.add(o["id"])
+            paid_with = (p.get("buyer_email") or "").strip().lower()
+            if paid_with and paid_with != email.strip().lower():
+                continue        # the profile's address was changed since, or two people share a profile
             found.append({"order_id": o["id"], "website": p["website"], "created": p["created"]})
     found.sort(key=lambda x: -x["created"])
     return found[:10]
@@ -1394,7 +1400,9 @@ def _check_setup(res):
                             "so monitoring undercuts the Checkup"))
     for k in ("SQUARE_WEBHOOK_SIGNATURE_KEY", "SQUARE_WEBHOOK_URL"):
         res.append(("OK", f"{k} is set") if os.environ.get(k) else
-                   ("WARN", f"{k} is not set (reports then start only when the buyer lands)"))
+                   ("FAIL" if env == "production" else "WARN",
+                    f"{k} is not set (" + ("so nothing is on sale" if env == "production" else
+                                           "reports then start only when the buyer lands") + ")"))
     if not (tok and env and loc):
         res.append(("FAIL", "skipped the Square checks because settings above are missing"))
         return

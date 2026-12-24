@@ -54,7 +54,8 @@ def fresh_server():
     """What a restart leaves in memory: nothing."""
     with server._lock:
         for d in (server._reports, server._pdfs, server._fatal, server._refunded, server._not_ours,
-                  server._ready_sent, server._hits, server._inflight, server._finished, server._misses):
+                  server._ready_sent, server._hits, server._inflight, server._finished, server._misses,
+                  server._prewarming):
             d.clear()
         server._paid_waiting = 0
     server.jobs.clear()
@@ -170,11 +171,11 @@ def test_a_new_monitoring_price_keeps_existing_subscribers_and_lets_them_cancel(
 
 def test_taking_monitoring_off_sale_never_traps_a_subscriber(sq, monkeypatch):
     o = subscriber(sq, monkeypatch, sq.add_plan_variation(2900))
-    sq.add_customer("CUSTSUBSCRIBER1", "owner@bobs-roofing.example")
+    sq.add_customer("CUSTSUBSCRIBER1", "buyer@example.com")
     monkeypatch.delenv("SQUARE_MONITOR_PLAN_VARIATION_ID")
     pay._variation_cache.clear()                                            # e.g. after the restart
     assert not pay.plan_info("monitor")["available"]
-    assert [f["order_id"] for f in pay.find_monitor_orders("owner@bobs-roofing.example")] == [o]
+    assert [f["order_id"] for f in pay.find_monitor_orders("buyer@example.com")] == [o]
     sub = pay.subscription_for_order(pay.get_paid_order(o))
     assert pay.cancel_subscription(sub["id"])["ends"] and sq.cancels == ["sub-subscriber1"]
 

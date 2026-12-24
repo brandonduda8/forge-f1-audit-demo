@@ -254,7 +254,7 @@ def test_build_config_writes_valid_config():
     assert proc.returncode == 0, proc.stderr
     cfg = parse_config(content)
     assert cfg == {"apiBase": "https://forge-api.onrender.com", "checkout": True,
-                   "price": "$29", "supportEmail": "help@example.com", "emails": False}
+                   "price": "$29", "supportEmail": "help@example.com"}
     proc, content = run_build({**GOOD, "APEX_CHECKOUT": "off"})
     assert proc.returncode == 0 and parse_config(content)["checkout"] is False
 
@@ -478,7 +478,6 @@ def test_contract_renders_fixture_shapes():
 
 
 @pytest.mark.parametrize("bad", [
-    {**GOOD, "APEX_EMAILS": "yes"},
     {**GOOD, "APEX_SITE_ORIGIN": "http://checkup.example.com"},
     {**GOOD, "APEX_SITE_ORIGIN": "https://checkup.example.com/sub"},
     {**GOOD, "APEX_SITE_ORIGIN": "https://checkup.example.com?x=1"},
@@ -489,12 +488,6 @@ def test_build_config_rejects_bad_v2_input(bad):
     proc, content = run_build(bad)
     assert proc.returncode != 0 and content is None
     assert "build_config.py:" in proc.stderr
-
-
-def test_build_config_emails_flag():
-    proc, content = run_build({**GOOD, "APEX_EMAILS": "on"})
-    assert proc.returncode == 0, proc.stderr
-    assert parse_config(content)["emails"] is True
 
 
 def run_publish(env_extra):
@@ -607,7 +600,7 @@ def test_terms_match_the_decisions():
     terms = re.sub(r"\s+", " ", read("terms.html"))
     assert 'id="monitoring"' in terms
     for words in ("the first month includes the full report", "both prices are shown here and on Square's checkout",
-                  "We only sell while our order emails are switched on",
+                  "We only sell while our order emails work",
                   "we cancel the subscription first", "Find my report can email your links",
                   "History for one-time reports is deleted after 30 days",
                   "always comes from Square", "cancel online at any time", "end of the month you've already paid for"):
@@ -616,7 +609,7 @@ def test_terms_match_the_decisions():
 
 def test_privacy_matches_the_decisions():
     privacy = re.sub(r"\s+", " ", read("privacy.html"))
-    for words in ("We only sell while these emails are switched on",
+    for words in ("We only sell while these emails work",
                   "Find my report sends the links only to that email address and never shows them on the page",
                   "are deleted after 30 days", "best-effort basis", "money records always come from Square",
                   "a short note on your Square order", "holds no personal details"):
