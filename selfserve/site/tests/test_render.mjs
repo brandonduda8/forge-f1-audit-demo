@@ -289,6 +289,19 @@ test("report page: 402 shows the server's reason, or a payment message", async (
   assert.equal(d.getElementById("report-status").textContent, "We couldn't find a completed payment for this link.");
 });
 
+test("report page: trouble always comes with a way to reach a person", async () => {
+  for (const [status, refundable] of [[422, true], [422, false], [503, undefined], [402, undefined]]) {
+    mockFetch({ "/api/report?": { status, body: { ok: false, error: "Trouble. Write to us.", refundable } } });
+    const d = page(["report-status", "report-root"]);
+    const w = win("?order_id=" + SID); w.APEX_CONFIG = Object.assign({}, w.APEX_CONFIG, { supportEmail: "help@apex.example" });
+    R.init(d, w);
+    await tick();
+    const html = serialize(d.getElementById("report-root"));
+    assert.ok(html.includes('href="mailto:help@apex.example"'), "status " + status);
+    assert.equal(html.includes("Refund me automatically"), refundable === true, "refund button for " + status);
+  }
+});
+
 test("find page: lists only same-site report links, as text", async () => {
   const F = require("../find.js");
   const d = page(["find-result"]);

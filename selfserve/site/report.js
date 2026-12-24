@@ -270,6 +270,12 @@
       buttons.forEach(function (b) { row.appendChild(b); });
       C.clear(out);
       out.appendChild(row);
+      if (cfg.supportEmail) {                      // several messages say "write to us"
+        var a = C.el(doc, "a", { text: cfg.supportEmail });
+        a.setAttribute("href", "mailto:" + cfg.supportEmail);        // checked in getConfig
+        out.appendChild(C.el(doc, "p", { className: "small" }, ["Need a person? Write to ", a,
+          " from the email address you paid with."]));
+      }
     }
 
     function button(label, onClick, secondary) {

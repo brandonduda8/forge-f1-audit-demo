@@ -216,7 +216,7 @@ def _run(run_checkup, now, st, on_result):
         except Exception:
             counts["not_checked"] += 1
             continue
-        if paid.get("refunded"):
+        if paid.get("refunded") or paid.get("refund_started"):
             counts["sites"] -= 1
             continue
         created = paid.get("created")
@@ -233,6 +233,14 @@ def _run(run_checkup, now, st, on_result):
             counts["not_checked"] += 1
             continue
         scanned_before = True
+        if on_result:                                     # hand it over first: it may be refused
+            try:
+                given = on_result(oid, res)
+            except Exception:
+                given = False
+            if given is False:
+                counts["not_checked"] += 1
+                continue
         counts["scanned"] += 1
         at = _clock(now) if now is not None else int(time.time())
         issues, nm = issues_of(res), not_measured_of(res)
@@ -241,11 +249,6 @@ def _run(run_checkup, now, st, on_result):
         scan_id = st.add_scan(oid, res.get("site") or _host(website), res.get("grade"), res.get("score"), issues,
                               source="monitor", changes=changes, at=at, plan="monitor", not_measured=nm,
                               counted=False)
-        if on_result:
-            try:
-                on_result(oid, res)
-            except Exception:
-                pass
         sent = _email_once(st, site, oid, res, changes, mail_key)
         counts["emails_sent" if sent == "sent" else "emails_skipped"] += 1
         if sent in ("sent", "no_mail"):
