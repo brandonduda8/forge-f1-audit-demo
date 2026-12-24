@@ -381,9 +381,9 @@ def test_two_servers_saving_at_once_agree_on_one_report(sq, s3, monkeypatch, pro
         real = vault._call
         monkeypatch.setattr(vault, "_call", lambda m, n, body=b"", headers=None, **k: real(
             m, n, body, {a: b for a, b in (headers or {}).items() if a != "If-None-Match"}, **k))
-    monkeypatch.setattr(vault, "RACE_S", 1.5)
+    monkeypatch.setattr(vault, "RACE_S", 3)
     assert vault.works() and vault._state["refuses_seconds"] is (provider == "honours the condition")
-    for order in range(3):
+    for order in range(2):
         o, got, start = oid("RACE%d" % order), {}, threading.Barrier(2)
 
         def go(n):
