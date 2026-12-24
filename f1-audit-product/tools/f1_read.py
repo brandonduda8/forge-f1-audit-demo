@@ -164,7 +164,7 @@ PHONE_WORD = re.compile(r"(?:\b(?:phone|phones|tel|telephone|t[e\u00e9]l[e\u00e9
                         r"[\W_]*(?:(?:us|now|today|at|on|number|no|#|fax)[\W_]*){0,3}$", re.I)
 NOT_PHONE = re.compile(r"(?:#|\b(?:orders?|invoice|item|sku|part|model|serial|tracking|parcel|account|acct|policy|licen[sc]e|lic|"
                        r"permit|reg|registration|registered|ein|vat|abn|iban|id|isbn|upc|ean|ref|reference|case|claim|company|"
-                       r"certificate|cert|member|dot|usdot|npi|fax|f|roc|ccb|cslb|mls|pin|apn|gps|iso|zips?|zip codes?|suites?|model|lot|plot)\b"
+                       r"certificate|cert|member|stock|dot|usdot|npi|fax|f|roc|ccb|cslb|mls|pin|apn|gps|iso|zips?|zip codes?|suites?|model|lot|plot)\b"
                        r"[\s.:#]*(?:(?:no|number|num|nr|id|is)\b)?[\s.:#]*)$", re.I)
 CLOCK = re.compile(r"^(?:[01]\d|2[0-4])[0-5]\d$")
 YEAR = re.compile(r"^(?:19|20)\d\d$")
@@ -255,8 +255,13 @@ def tel_ok(href):
     return len(re.sub(r"[^0-9A-Za-z]", "", num)) >= 5 and len(re.findall(r"\d", num)) >= 3
 
 
+def links(node):
+    """Everything a visitor can click to go somewhere: links, and the areas of a picture that are links."""
+    return node.find_all(["a", "area"], href=True)
+
+
 def tel_links(node):
-    return [a for a in node.find_all(["a", "area"], href=True) if re.match(r"\s*(tel|callto):", a["href"], re.I)]
+    return [a for a in links(node) if re.match(r"\s*(tel|callto):", a["href"], re.I)]
 
 
 TEL_CODE = re.compile(r"tel:[+\d(%][\w().%\- ]{5,30}")
@@ -496,7 +501,9 @@ def limits(soup, text):
             outside = words - inside
             if outside <= 60 and not (outside >= 15 and any(el not in h.parents for h in headings)):
                 return js
-    if words < 15 and not headings and body.find("form") is None and \
+    # a page that says a whole line, or gives its number, is a small page: only one without can be all pictures
+    if words < 15 and not headings and body.find("form") is None and not phones_in(text) and \
+            not any(len(re.findall(r"[^\W\d_]+", x)) >= 5 for x in text.lines()) and \
             any(str(i.get("width", "")) not in ("0", "1") for i in body.find_all("img") if i.find_parent("noscript") is None):
         return {"code": "pictures", "reason": R_PICTURES}
     if not scripts:
@@ -531,7 +538,7 @@ def is_bot_check(soup, raw=""):
 # a host's or owner's stand-in page. As a whole title or headline...
 STAND_IN_HEAD = re.compile(
     r"^\W*(?:(?:website |site |page |our (?:new )?(?:web ?)?site (?:is )?|we(?:'re| are) )?(?:coming (?:very )?soon|launching soon|under (?:construction|maintenance))|(?:site |website )?maintenance(?: mode)?|"
-    r"(?:we(?:'ll| will) be )?(?:right back|back (?:soon|shortly)|back online (?:soon|shortly))|(?:down for |scheduled |site )maintenance|temporarily (?:unavailable|closed for maintenance)|"
+    r"(?:grand )?opening (?:very )?soon|(?:we(?:'ll| will) be )?(?:right back|back (?:soon|shortly)|back online (?:soon|shortly))|(?:down for |scheduled |site )maintenance|temporarily (?:unavailable|closed for maintenance)|"
     r"service (?:temporarily )?unavailable|(?:this )?account (?:has been )?suspended|(?:web)?site (?:not found|is suspended|unavailable|not published|is not published|not configured)|(?:web ?)?site (?:has )?expired|"
     r"domain (?:name )?(?:parked|expired|for sale)|parked domain|welcome to nginx|(?:apache2? .{0,20}|default |iis )(?:default )?(?:web ?(?:site|server) )?(?:default )?page(?:: it works)?|it works|"
     r"iis windows server|test page.{0,60}|index of /.{0,80}|error establishing a database connection)\W*$", re.I)
@@ -540,8 +547,14 @@ STAND_IN_TEXT = re.compile(
     r"(?:this|the) (?:domain|domain name|web ?page|website) (?:name )?(?:is|may be|has been|has) (?:for sale|parked|expired|available for purchase)|buy this domain|this (?:web ?page|domain) is parked|"
     r"parked free,? courtesy of|this account has been suspended|(?:our|the|this|new) (?:new )?(?:web ?)?site is (?:coming soon|under construction|currently (?:under|down for)|being (?:built|updated|worked on)|on its way|almost ready)|"
     r"(?:down|closed|offline) for (?:scheduled |planned |routine )?maintenance|scheduled maintenance|briefly unavailable for scheduled|"
-    r"website coming soon|future home of something quite cool|welcome to nginx|apache2? .{0,20}default page|test page for (?:the )?(?:apache|nginx)|there has been a critical error on this website|"
+    r"website coming soon|future home of\b|this (?:store|shop|online store) is (?:currently |temporarily )?unavailable|welcome to nginx|apache2? .{0,20}default page|test page for (?:the )?(?:apache|nginx)|there has been a critical error on this website|"
     r"error establishing a database connection|default web(?:site| site) page", re.I)
+
+
+# sentences that no working business website has, however many links stand around them
+NOBODY_HOME = re.compile(
+    r"this domain (?:name )?(?:is|has been) registered,? but may still be available|(?:the |this )?(?:domain(?: name)?|[\w-]{2,60}\.[a-z]{2,12})(?: [\w.-]{3,60})? (?:may|might) be (?:for sale|available for purchase)|"
+    r"parked free,? courtesy of|welcome to wordpress\. this is your first post", re.I)
 
 
 BACK_SOON = re.compile(r"\b(?:back|shortly|soon|sorry|inconvenience|working on|updating|offline)\b")
@@ -552,6 +565,9 @@ def placeholder(soup):
     there is instead of a business website, or None. A real page may say such words too: it has more to it."""
     t = page_text(soup)
     n = t.words()
+    m = NOBODY_HOME.search(t.flat[:3000]) if n <= 300 else None
+    if m:
+        return squash(m.group(0))[:60]
     if n > 120 or len({a["href"] for a in soup.find_all("a", href=True) if not re.match(r"\s*(#|\?|mailto:|tel:|https?:|//|javascript:)", a["href"], re.I)}) >= 3:
         return None
     heads = [page_title(soup)] + [h.get_text(" ", strip=True) for h in soup.find_all(["h1", "h2"] if n <= 60 else ["h1"], limit=4)]
@@ -641,13 +657,20 @@ FORM_SERVICES = {
     "styleseat.com": "StyleSeat", "glossgenius.com": "GlossGenius", "mindbodyonline.com": "Mindbody", "setmore.com": "Setmore",
     "simplybook.me": "SimplyBook", "simplybook.it": "SimplyBook", "schedulicity.com": "Schedulicity",
     "cognitoforms.com": "Cognito Forms", "123formbuilder.com": "123FormBuilder", "paperform.co": "Paperform",
-    "tally.so": "Tally", "forms.zoho": "Zoho", "zohopublic": "Zoho", "forms.office.com": "Microsoft Forms",
+    "tally.so": "Tally", "forms.zoho": "Zoho", "zohopublic": "Zoho", "forms.office.com": "Microsoft Forms", "outlook.office365.com/owa/calendar": "Microsoft Bookings", "outlook.office.com/book": "Microsoft Bookings",
+    "calendar.google.com/calendar/appointments": "Google Calendar", "calendar.app.google": "Google Calendar",
     "airtable.com/embed": "Airtable", "leadconnectorhq.com": "HighLevel", "msgsndr.com": "HighLevel", "marketo.com": "Marketo",
     "formsite.com": "Formsite", "elfsight.com/form": "Elfsight", "emailmeform.com": "EmailMeForm", "youcanbook.me": "YouCanBookMe",
     "zocdoc.com": "Zocdoc", "nexhealth.com": "NexHealth", "localmed.com": "LocalMed", "janeapp.com": "Jane",
     "opentable.com": "OpenTable", "resy.com": "Resy", "exploretock.com": "Tock", "toasttab.com": "Toast",
     "chownow.com": "ChowNow", "clover.com/online-ordering": "Clover", "doordash.com": "DoorDash", "ubereats.com": "Uber Eats",
     "grubhub.com": "Grubhub", "slicelife.com": "Slice", "clio.com": "Clio", "lawmatics.com": "Lawmatics", "square.site": "Square",
+    "scheduleengine.net": "ServiceTitan", "scheduleengine.com": "ServiceTitan", "workiz.com": "Workiz", "servicem8.com": "ServiceM8", "gorilladesk.com": "GorillaDesk", "kickserv.com": "Kickserv",
+    "vcita.com": "vcita", "vcdnita.com": "vcita", "getsquire.com": "Squire", "joinblvd.com": "Boulevard", "blvd.co": "Boulevard", "mangomint.com": "Mangomint", "phorest.com": "Phorest", "zenoti.com": "Zenoti",
+    "momence.com": "Momence", "wellnessliving.com": "WellnessLiving", "timely.com": "Timely", "gettimely.com": "Timely", "sevenrooms.com": "SevenRooms", "yelp.com/reservations": "Yelp",
+    "getweave.com": "Weave", "patientpop.com": "Tebra", "tebra.com": "Tebra", "simplepractice.com": "SimplePractice", "clientsecure.me": "SimplePractice", "phreesia.com": "Phreesia", "intakeq.com": "IntakeQ",
+    "cal.com": "Cal.com", "savvycal.com": "SavvyCal", "square.online": "Square", "olo.com": "Olo", "thinkreservations.com": "ThinkReservations", "cloudbeds.com": "Cloudbeds",
+    "fillout.com": "Fillout", "formstack.io": "Formstack", "pipedrive.com": "Pipedrive", "gravityforms.com": "Gravity Forms", "powr.io/form-builder": "POWR",
 }
 NOT_FORM_FRAME = re.compile(r"(tawk\.to|intercom|crisp\.chat|livechat|tidio|drift\.com|zendesk|consent|cookie|onetrust|widget\.trustpilot|youtube|youtu\.be|vimeo|wistia|google\.[a-z.]+/maps|maps\.google|openstreetmap|mapbox|"
                             r"facebook\.com|instagram\.com|tiktok\.com|twitter\.com|platform\.x\.com|googletagmanager|doubleclick|"
@@ -657,6 +680,22 @@ FORM_WORDS = re.compile(r"(\b|_|-)(form|forms|quote|contact|book|booking|schedul
 FORM_PATH = re.compile(r"(\b|_|-)(form|forms|quote|contact|booking|appointments?|estimates?|inquiry|enquiry)(\b|_|-)", re.I)
 FORM_CODE = re.compile(r"(hbspt\.forms\.create|hbspt\.meetings|MktoForms2|Calendly\.(?:init|show)|typeform\.com/|jotform\.com/|"
                        r"cognitoforms\.com/|paperform\.co/)", re.I)
+# the names of those services as they stand in a page's code: an address in a data attribute or a small program
+_HOSTS = "|".join(sorted((re.escape(k) for k in {k.partition("/")[0] for k in FORM_SERVICES} if "." in k), key=len, reverse=True))
+SERVICE_ADDRESS = re.compile(rf"//((?:[\w-]{{1,63}}\.){{0,4}}(?:{_HOSTS}|forms\.zoho\w*\.[a-z.]{{2,6}})(?:/[\w./%~-]{{0,300}})?)", re.I)
+MAX_CODE = 400_000                                   # of the programs written into one page, this much is searched
+# programs from other companies that never hold a contact form: a site builder's own files (its forms stand in the page's code), statistics, adverts, fonts,
+# maps, videos, consent notes, payment, call counting, share buttons, pictures and reviews
+NO_FORM_HOST = re.compile(
+    r"(?:^|\.)(?:parastorage|wixstatic|wixapps|wix|squarespace|squarespace-cdn|sqspcdn|wsimg|godaddy|editmysite|weebly|cdn-website|multiscreensite|dudamobile|dudaone|website-files|webflow|shopify|shopifycdn|shopifysvc|shopifycloud|bigcommerce|"
+    r"wp|w|wordpress|gravatar|jimstatic|jimdo|framer|framerusercontent|cloudflare|cloudflareinsights|jsdelivr|unpkg|bootstrapcdn|jquery|jqueryui|polyfill|aspnetcdn|fontawesome|typekit|fonts|google|googleapis|gstatic|googletagmanager|google-analytics|"
+    r"googleadservices|googlesyndication|doubleclick|googleoptimize|ampproject|facebook|fbcdn|twitter|x|instagram|cdninstagram|tiktok|ttwstatic|linkedin|licdn|pinterest|pinimg|snapchat|sc-static|bing|msn|clarity|hotjar|segment|mixpanel|heap|heapanalytics|"
+    r"mouseflow|crazyegg|luckyorange|fullstory|optimizely|newrelic|nr-data|sentry-cdn|sentry|datadoghq-browser-agent|quantserve|scorecardresearch|adroll|criteo|taboola|outbrain|matomo|plausible|fathom|statcounter|"
+    r"callrail|calltrk|calltrackingmetrics|tctm|whatconverts|userway|acsbapp|acsbap|accessibe|audioeye|equalweb|cookiebot|cookielaw|onetrust|cookieyes|cookie-script|termly|osano|iubenda|usercentrics|privacy-center|trustarc|"
+    r"stripe|paypal|paypalobjects|klarna|afterpay|affirm|youtube|ytimg|vimeo|vimeocdn|wistia|spotify|soundcloud|mapbox|openstreetmap|leafletjs|trustpilot|trustindex|judge|yotpo|stamped|okendo|loox|reviewsonmywebsite|bbb|"
+    r"snapwidget|lightwidget|curator|juicer|embedsocial|addtoany|addthis|sharethis|chimpstatic|list-manage|klaviyo|ctctcdn|constantcontact|mailerlite|convertkit|omnisend|privy|optinmonster|omappapi|weatherwidget|flickr|amazon-adsystem)\.[a-z.]{2,12}$", re.I)
+EMPTY_WIDGET = re.compile(r"(?:^|[\s_-])(?:widget|embed|embedded|elfsight|mount|portlet)(?:$|[\s_-])", re.I)
+OTHER_WIDGET = re.compile(r"review|testimonial|rating|insta|social|feed|map|weather|video|slider|carousel|gallery|cookie|consent|music|player|translate|currency|cart", re.I)
 FORM_HOLDER = [{"data-tf-widget": True}, {"data-tf-live": True}, {"data-tf-popup": True},
                {"class": re.compile(r"^(typeform-widget|calendly-inline-widget|hs-form-frame|hs-form-html|meetings-iframe-container|"
                                     r"cognito|jotform-form|acuity-embed)")}]
@@ -784,9 +823,79 @@ def form_kind(form, labels=None, ids=None):
 HOLDER = re.compile(r"(?:^|[\s_-])(?:contact|quote|booking|appointment|estimate|inquiry|enquiry|request|lead|embed|embedded)?-?(?:form|forms|booking|scheduler|appointments?|contact-?form)(?:$|[\s_-])", re.I)
 
 
-def forms(soup):
+def _service_in_code(soup):
+    """The form or booking service whose address stands in the page's code: in any attribute of any element (a program's own address,
+    form_url, data-tally-src...) or in a program written into the page. Links and pictures are not code."""
+    for el in soup.find_all(True):
+        if el.name in ("img", "link", "meta", "source", "form", "base") or not el.attrs:
+            continue
+        for k, v in el.attrs.items():
+            if k != "href" and isinstance(v, str) and "//" in v:
+                m = SERVICE_ADDRESS.search(v[:5000])
+                if m and service_of("https://" + m.group(1)):
+                    return service_of("https://" + m.group(1))
+    left = MAX_CODE
+    for el in soup.find_all("script", src=False):
+        code = (el.string or "")[:left]
+        if not code or "ld+json" in str(el.get("type") or "").lower():     # the business's own data names its pages elsewhere
+            continue
+        left -= len(code)
+        m = SERVICE_ADDRESS.search(code.replace("\\/", "/"))
+        if m and service_of("https://" + m.group(1)):
+            return service_of("https://" + m.group(1))
+        m = FORM_CODE.search(code)
+        if m:
+            return service_of(m.group(1)) or {"hbspt": "HubSpot", "mktof": "Marketo", "calen": "Calendly"}.get(m.group(1)[:5].lower(), "another service")
+        if left <= 0:
+            break
+    return None
+
+
+A_HOST = re.compile(r"(?:https?:)?//([\w-]{1,63}(?:\.[\w-]{1,63}){1,5})(?=[/\"'?:])", re.I)
+
+
+def _strange_program(soup, page):
+    """Does the page load a program from a company we don't know? It may draw a form or a chat window that we can't see."""
+    from f1_trust import org_domain
+    try:
+        here = org_domain((urlparse(page).hostname or "").lower()) if page else None
+    except ValueError:
+        here = None
+
+    def strange(address, host):
+        host = host.lower()
+        return org_domain(host) != here and not NO_FORM_HOST.search(host) and not HARMLESS_SCRIPT.search(address)
+    left = MAX_CODE
+    for x in soup.find_all("script"):
+        if x.get("src"):
+            m = A_HOST.match(str(x["src"]).strip()[:2000] + "/")
+            if m and not x.has_attr("nomodule") and strange(str(x["src"])[:2000], m.group(1)):
+                return True
+            continue
+        code = (x.string or "")[:max(left, 0)]
+        left -= len(code)
+        if "createElement" in code:                  # the usual snippet: a small program that fetches the real one
+            code = code.replace("\\/", "/")
+            if any(strange(code[m.start():m.end() + 80], m.group(1)) for m in A_HOST.finditer(code)):
+                return True
+    return False
+
+
+def _empty_place(soup):
+    """An empty element whose name says that a program puts a form or a widget there."""
+    for el in soup.find_all(True, limit=20_000):
+        if el.name not in ("div", "section", "span") and "-" not in el.name:
+            continue
+        name = " ".join([str(el.get("id") or "")] + (el.get("class") or []))[:500] if "-" not in el.name else el.name
+        if (HOLDER.search(name) or (EMPTY_WIDGET.search(name) and not OTHER_WIDGET.search(name))) \
+                and el.find(["input", "textarea", "form", "a", "img"]) is None and not PageText(el).words():
+            return True
+    return False
+
+
+def forms(soup, page=""):
     """{"kinds": [...], "service": name of an embedded form service or None, "frame": address of a frame that
-    may hold a form but can't be looked into, or None, "drawn": is there an empty place where a program may draw one}."""
+    may hold a form but can't be looked into, or None, "drawn": may a program draw a form here that we can't see}."""
     labels, ids = _labels(soup), _by_id(soup)
     all_forms = soup.find_all("form", limit=60)
     kinds = [form_kind(f, labels, ids) for f in all_forms]
@@ -813,28 +922,15 @@ def forms(soup):
             service = service or "another service"
         elif str(f.get("width")) not in ("0", "1") and str(f.get("height")) not in ("0", "1") and not in_unseen(f):
             frame = frame or src[:120]
-    if service is None:
-        for s in soup.find_all("script"):
-            src = str(s.get("src") or "")[:2000]
-            if src and service_of(src):
-                service = service_of(src)
-                break
-            m = FORM_CODE.search(s.string or "") if not src else None
-            if m:
-                service = service_of(m.group(1)) or {"hbspt": "HubSpot", "mktof": "Marketo", "calen": "Calendly"}.get(m.group(1)[:5].lower(), "another service")
-                break
+    if service is None and "contact" not in kinds:
+        service = _service_in_code(soup)
     if service is None:
         for attrs in FORM_HOLDER:
             if soup.find(attrs=attrs) is not None:
                 service = "another service"
                 break
-    drawn = False
-    if service is None and "contact" not in kinds and any(s.get("src") for s in soup.find_all("script")):
-        for el in soup.find_all(["div", "section", "span"], limit=5000):
-            if (el.get("id") or el.get("class")) and HOLDER.search(str(el.get("id") or "") + " " + " ".join(el.get("class") or [])) \
-                    and el.find(["input", "textarea", "form", "a", "img"]) is None and not PageText(el).words():
-                drawn = True
-                break
+    drawn = service is None and "contact" not in kinds and soup.find("script") is not None and \
+        (_strange_program(soup, page) or _empty_place(soup))
     return {"kinds": kinds, "service": service, "frame": frame, "drawn": drawn}
 
 
@@ -858,7 +954,7 @@ def booking_link(soup, page=""):
     from f1_net import site_key
     said = None, None
     here = site_key(page) if page else None
-    for a in soup.find_all("a", href=True):
+    for a in links(soup):
         if not re.match(r"\s*(https?:)?//", a["href"], re.I):
             continue
         n = service_of(a["href"])
@@ -867,7 +963,7 @@ def booking_link(soup, page=""):
         if here and not said[0]:
             u = re.sub(r"^\s*//", "https://", a["href"].strip())
             there = site_key(u)
-            if there and there != here and not social_net(u) and not MAPS.search(u[:2000]) and BOOK_LABEL.search(squash(fold(a.get_text(" ", strip=True)[:60])).lower()):
+            if there and there != here and not social_net(u) and not MAPS.search(u[:2000]) and BOOK_LABEL.search(squash(fold((a.get_text(" ", strip=True) or str(a.get("alt") or ""))[:60])).lower()):
                 said = (urlparse(u).hostname or "")[:60], u
     return said
 
@@ -896,7 +992,7 @@ def contact_rank(a, url):
     """0 to 3 for a link to a contact, quote or booking page (0 is the best), SOFT for a page that may also say
     how to get in touch, None for any other link. Judged on the link's words and the page's own path, never
     on the host name."""
-    label = squash(fold(" ".join([a.get_text(" ", strip=True), a.get("aria-label") or "", a.get("title") or ""]))).lower()
+    label = squash(fold(" ".join([a.get_text(" ", strip=True), a.get("aria-label") or "", a.get("title") or "", (a.get("alt") or "") if a.name == "area" else ""]))).lower()
     try:
         path = words_of_path(urlparse(url).path[-200:])
     except ValueError:
@@ -925,13 +1021,13 @@ CTA = re.compile(r"\b(get (?:a |your |an |my )?(?:free |instant |fast |no-obliga
                  r"make an appointment|view (?:our )?menu|talk to|ask (?:us|about)|donate|give (?:now|today|online)|join|plan (?:a|your) visit|get (?:help|pricing|prices|tickets)|see (?:our )?(?:prices|menu|times)|start (?:now|here|today)|check availability|request|enquire|inquire|write (?:to )?us|send (?:us )?a message)\b")
 
 
-def has_next_step(soup, text=None):
+def has_next_step(soup, text=None, found=None):
     """Does the page offer a clear next step: a phone or email link, a form, or a button or link that asks?"""
     if call_buttons(soup):
         return True
     if soup.find("a", href=re.compile(r"^\s*(mailto:[^?\s]+@|sms:|https?://(wa\.me|api\.whatsapp|m\.me)/)|/cdn-cgi/l/email-protection", re.I)) is not None:
         return True
-    f = forms(soup)
+    f = found or forms(soup)
     if "contact" in f["kinds"] or "shop" in f["kinds"] or f["service"] or booking_link(soup)[0]:
         return True
     for el in soup.find_all(["a", "button", "input"]):
@@ -942,7 +1038,7 @@ def has_next_step(soup, text=None):
 
 
 CTA_TEXT = re.compile(r"\b(get a (free )?quote|free estimate|call (?:us|now|today)|contact us|book (?:now|online|today)|request service|"
-                      r"give us a (?:call|ring)|schedule (?:a|an|your|now|today|online)|email us|stop by|visit us)\b")
+                      r"give us a (?:call|ring)|schedule (?:a|an|your|now|today|online)|email us|stop by|visit us)\b|\bcall(?: us)?(?: at| on)?:? ?[(+]?\d")
 
 
 # ---------------------------------------------------------------- hours, place, and other plain statements
@@ -968,24 +1064,45 @@ HOURS = [
     re.compile(r"\b24 ?/ ?7\b|\b(?:open|available|here) 24[ -]hours\b|\b24 hours,? (?:a day|every day|7 days)\b|\bopen (?:daily|every ?day|(?:7|seven) days|year[ -]round|day and night)|\b(?:7|seven) days a week\b|\bdawn (?:to|till?|until) dusk\b"),
     re.compile(r"\bby appointment\b"),
     re.compile(rf"\bclosed (?:on )?(?:{_DAY})|(?:{_DAY}) ?:? ?closed\b"),
+    re.compile(rf"(?<!\d )(?<!-)\bhours ?(?:are |is |: ?|- ?)?(?:from )?\d{{1,2}}{_TO}\d{{1,2}}\b{_NOT}(?![:.]?\d| ?hours?)"),                       # "Hours: 9 to 5"
+    re.compile(r"\b(?:open|hours|staffed|here)\b[^.!?|]{0,20}\b(?:eight|nine|ten) (?:to|until|till) (?:four|five|six|seven)\b"),
+    re.compile(rf"\b(?:we|kitchen|shop|store|office|taproom|bar|counter) (?:is )?(?:opens?|closes?|closed) at (?:\d{{1,2}}(?::\d\d)?\b|noon|midnight){_NOT}"),
+    re.compile(rf"\b(?:breakfast|brunch|lunch|dinner|supper):? (?:is |from |served |daily ){{0,2}}{_T}{_TO}{_T}{_NOT}(?! ?(?:courses?|dollars|items?))"),
     # a church or a class has starting times instead
     re.compile(rf"\b(?:mass(?:es)?|worship|services?|service times?|shabbat|prayers?|liturgy|confessions?)\b[^\d]{{0,40}}{_T}"),
 ]
 HOURS_LINK = re.compile(r"^(?:opening |business |store |our |shop |office )?(?:hours|opening times)\b|\bhours (?:&|and) (?:location|directions)|\blocations? (?:&|and) hours\b|\b(?:service|mass|worship) times\b")
 
 
+# a day in the calendar right beside the times, or the name of a happening before them: those are the times of one event
+_DATE = r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]{0,6}\.? \d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b"
+DATE_AFTER, DATE_BEFORE = re.compile(rf"^[\s,|(-]{{0,4}}(?:on )?\b(?:{_DATE})"), re.compile(rf"\b(?:{_DATE})[\s,|:)-]{{0,4}}(?:from |at )?$")
+ONE_EVENT = re.compile(r"\b(?:event|open house|concert|workshop|webinar|party|fundraiser|tasting|recital|festival|book signing|ribbon cutting|grand opening)\b[^.!?|]{0,20}$")
+
+
 def says_hours(soup, text):
-    return any(text.find(rx) for rx in HOURS) or \
-        schema_has(soup, "openingHours", "openingHoursSpecification")
+    if schema_has(soup, "openingHours", "openingHoursSpecification"):
+        return True
+    for t in (text.low, text._low_joined):
+        for rx in HOURS:
+            for m in rx.finditer(t):
+                before = t[max(0, m.start() - 40):m.start()]
+                if not (DATE_AFTER.search(t[m.end():m.end() + 30]) or DATE_BEFORE.search(before) or ONE_EVENT.search(before)):
+                    return True
+    return False
 
 
 # original spelling: a place starts with a capital letter ("Serving Elmhurst", not "serving suggestion" or "Serving size")
-AREA_NAMED = re.compile(r"\b(?:(?:[Ss]erving|SERVING|[Cc]overing|[Ss]erves|[Ww]e (?:proudly )?(?:serve|cover|work in|travel to|service)|[Aa]vailable in|[Ll]ocated in|[Tt]hroughout|"
+AREA_NAMED = re.compile(r"\b(?:(?:[Ss]erving|SERVING|[Cc]overing|[Ss]erves|[Ww]e (?:proudly )?(?:serve|cover|work in|travel to|service)|[Aa]vailable in|[Ll]ocated in|[Bb]ased in|[Tt]hroughout|"
                         r"[Aa]nywhere in|[Aa]ll over|[Aa]ny (?:address|home|house|town|job) in|[Aa]cross|\b[Ww]e (?:proudly )?(?:help|look after|care for|fix|clean|mow|paint|deliver|cater|repair|install|work)\b[^.!?|]{0,30}? (?:in|around|near|across|to))"
                         r"(?: (?:all of|all|the|greater|homes in|homeowners in|families in|customers in|clients in|patients in|businesses in|people in|families and businesses in|residents of|both|downtown|metro|north\w*|south\w*|east\w*|west\w*)){0,4}"
                         r" (?!Breakfast|Lunch|Dinner|Brunch|Size|Suggest|Up\b|Food|Fresh|You\b|Your\b|Our\b|Customers|Clients|Families|On\b|Hot|Cold|Tea|Coffee|As\b|Time|Since|Beer|Wine|Alcohol|Patio|All\b|Only|Each)[A-Z][\w.'-]+)")
+# "in Plainfield, Joliet and Oswego": three or more places in a row
+TOWNS = re.compile(r"\b(?:in|In|near|around|cover) (?!(?:Spring|Summer|Fall|Autumn|Winter|January|February|March|April|May|June|July|August|September|October|November|December|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|English|Spanish|Polish|French|German|Italian|"
+                   r"Red|Blue|Green|Black|White|Small|Medium|Large|Google|Facebook|Yelp|Word|Excel)\b)[A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,2},(?: [A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,2},){0,12}(?: [A-Z][\w.'-]+(?: [A-Z][\w.'-]+){0,2})? (?:and|&) (?:(?:all of|the) )?[A-Z][\w'-]+")
 AREA = re.compile(r"\bservice (?:areas?|locations?)\b|\bareas? (?:we )?(?:serve|served|serviced|cover|covered)\b|\bcoverage area\b|\b(?:communities|cities|towns|places|neighborhoods|suburbs) (?:that )?we (?:serve|cover|work in)\b"
                   r"|\b(?:and|the|all|its|&) (?:surrounding|nearby|neighboring|neighbouring) (?:areas?|communities|suburbs|towns|cities|counties|villages|neighborhoods)\b"
+                  r"|(?<!not )(?<!n't )\b(?:serv(?:e|es|ing)|cover(?:s|ing)?) (?:all |all of |the |most of |both ){0,3}(?:[a-z.]+ ){0,3}(?:suburbs|counties|county|towns|communities|metro)\b"
                   r"|\bwithin (?:a )?\d+[ -](?:miles?|km|kilometers|minutes?)(?: radius)? of\b|\b(?:all of|throughout|across|and all of) [a-z .]{2,30}\b(?:county|counties|metro|area|suburbs)\b"
                   r"|\bwe (?:come|travel|drive) to you\b|\b(?:chicagoland|tri-?state area|metro area)\b")
 STREET = (r"(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Boulevard|Dr|Drive|Ln|Lane|Ct|Court|Pl|Place|Pkwy|Parkway|Hwy|Highway|"
@@ -1008,7 +1125,7 @@ MAP_CODE = re.compile(r"maps\.googleapis\.com/maps/api/|maps\.google\.[a-z.]{2,7
 
 def map_link(soup):
     """A link to, or an embedded map of, the business on Google."""
-    for a in soup.find_all("a", href=True):
+    for a in links(soup):
         if MAPS.search(a["href"][:2000]):
             return "link"
     for f in soup.find_all("iframe"):
@@ -1019,8 +1136,16 @@ def map_link(soup):
     return None
 
 
+# "We specialize in Roofing, Siding and Gutters" lists work, not towns
+LISTS_WORK = re.compile(r"\b(?:speciali[sz]\w*|specialists?|experts?|expertise|experienced?|trained|training|certified|degrees?|skilled|focus\w*|classes|lessons|courses|interested|believe|deals?|dealing)\b[^.!?|]{0,25}$", re.I)
+
+
+def _names_towns(flat):
+    return any(not LISTS_WORK.search(flat[max(0, m.start() - 50):m.start()]) and not any(rx.search(m.group(0).lower()) for rx in KIND_RX.values()) for m in TOWNS.finditer(flat))
+
+
 def says_area(soup, text):
-    return bool(AREA_NAMED.search(text.flat) or text.find(AREA)) or schema_has(soup, "areaServed", "serviceArea")
+    return bool(AREA_NAMED.search(text.flat) or _names_towns(text.flat) or text.find(AREA)) or schema_has(soup, "areaServed", "serviceArea")
 
 
 def says_address(soup, text):
@@ -1030,20 +1155,27 @@ def says_address(soup, text):
 
 _SOON = (r"(?:\d{1,3}|one|two|three|four|five|ten|twenty|thirty|sixty|a few|a couple of|an?|the|the same|the next|1-2|24-48) ?(?:to \d{1,3} )?(?:business |working |full )?"
          r"(?:hours?|hrs?|minutes?|mins?|days?|rings?|evening|morning)\b")
-_BACK = (r"(?:repl(?:y|ies)|respon[ds]\w*|answer(?:s|ed)?|get back to you|(?:call|ring|phone|text|write|e-?mail) (?:you )?back|call-?backs?|be (?:there|with you|in touch|at your door)|on[ -]?site|on our way|arrive|"
+_BACK = (r"(?:repl(?:y|ies)|respon[ds]\w*|answer(?:s|ed)?|get back to you|(?:call|ring|phone|text|write|e-?mail) (?:you )?back|call-?backs?|be (?:there|out|with you|in touch|at your door)|on[ -]?site|on our way|arriv(?:e|es|al)|"
          r"come out|hear (?:back )?from us|hear back|contact you|reach out to you|there|"
-         r"return (?:all |every |your )?(?:calls?|messages?|e-?mails?|texts?)|confirm (?:all |every |each |your )?(?:requests?|bookings?|messages?|orders?|appointments?)|(?:free )?(?:quotes?|estimates?|bids?))")
+         r"return (?:all |every |your )?(?:calls?|messages?|e-?mails?|texts?)|confirm (?:all |every |each |your )?(?:requests?|bookings?|messages?|orders?|appointments?)|(?:free )?(?:quotes?|estimates?|bids?)|(?:written|firm|fixed|exact) price)")
+_VISIT = r"(?:service|appointments?|visits?|repairs?|response|replies|reply|answers?|calls?|call-?backs?|call-?outs?|quotes?|estimates?|emergenc\w+|help|care|install\w*|fix\w*|availability|booking|inspections?|plumb\w+|heating|cooling|hvac|tow\w*)"
 # how fast somebody answers or comes. "Refunds within 5 business days" is about something else.
 RESPONSE = re.compile(rf"\b{_BACK}\b[^.!?|]{{0,40}}?\b(?:within|in|under|inside|by|less than|no more than) (?:less than |under |about |just )?{_SOON}"
                       rf"|\b(?:within|in under|in less than|under) {_SOON}[^.!?|]{{0,30}}\b{_BACK}\b"
                       rf"|\b{_BACK}\b[^.!?|]{{0,30}}\b(?:the )?(?:same|next) (?:business )?(?:day|evening)\b|\b(?:reply|respond|answer|call back)\w* (?:right away|immediately|fast|quickly|in minutes)\b"
-                      r"|\b(?:same|next)[ -]day (?!deliver|shipp|pick-?up|refund|cancel|dispatch|collection|print|cop)\w+|\bthe same day\b(?! (?:deliver|shipp))"
-                      r"|\b24 ?/ ?7\b|\b24[ -]hour (?:emergency|service|response|call-?outs?|support|plumb\w+|repairs?)\b|\banswered (?:live )?(?:24 hours|day (?:and|or) night)\b|\bemergency (?:service|repairs?|calls?|call-?outs?)[^.!?]{0,20}\b(?:day (?:and|or) night|any ?time|24 hours)\b"
+                      rf"|\b(?:same|next)[ -]day (?:[a-z-]+ (?:and |& )?)?{_VISIT}\b(?! (?:delivery|shipping))|\b(?:fixed|repaired|done|installed|finished|completed|we(?:'ll| will| can)? (?:come|visit))\b[^.!?|]{{0,20}}\bthe same day\b"
+                      rf"|\b{_BACK}\b[^.!?|]{{0,40}}?\b{_SOON} or less\b"
+                      # around the clock says how fast only when it is about answering or coming: a laundromat is open 24/7 too
+                      r"|\b(?:emergenc\w+|service|answer\w*|calls?|text|on call|available|respon\w+|support|help|reach us|here for you|dispatch\w*)\b[^.!?|]{0,30}\b24 ?/ ?7\b"
+                      r"|\b24 ?/ ?7\b[^.!?|]{0,40}\b(?:emergenc\w+|service|support|respon\w+|calls?|dispatch|repairs?|help|answer\w*|locksmiths?|plumb\w+|towing)\b"
+                      r"|\b24[ -]hour (?:emergency|service|response|call-?outs?|support|plumb\w+|repairs?|towing|locksmiths?)\b|\banswer(?:s|ed) (?:live )?(?:24 hours|day (?:and|or) night)\b|\bemergency (?:service|repairs?|calls?|call-?outs?)[^.!?]{0,20}\b(?:day (?:and|or) night|any ?time|24 hours)\b"
                       r"|\b(?:fast|quick|rapid|prompt|(?:\d+|one|two)[ -](?:minute|hour)) (?:response|call-?backs?|repl(?:y|ies))\b|\bresponse time\b")
+# "We do not offer same-day service": the "not" stands right before it, not in the sentence part before a comma
+NOT_OFFERED = re.compile(r"(?:\bnot|n't|\bnever|\bcannot|\bno|\bno longer|\bwithout|\bunable to|\binstead of)(?: (?!only|just)[\w-]+){0,3} $")
 
 
 def says_response(text):
-    return bool(text.find(RESPONSE))
+    return any(not NOT_OFFERED.search(t[max(0, m.start() - 50):m.start()]) for t in (text.low, text._low_joined) for m in RESPONSE.finditer(t))
 
 
 _WHO = r"(?:customers|clients|patients|guests|people|neighbou?rs|members|families|couples|brides|homeowners|home owners|parents|students|owners|others|folks|locals|riders|diners|buyers|sellers|tenants|residents|pet (?:owners|parents)|our fans)"
@@ -1054,9 +1186,11 @@ REVIEWS = re.compile(rf"\btestimonials?\b|\b(?:what|why|see what|hear what|read 
                      r"|\b(?:5|five) stars\b|\b5-star rat\w+|\bread (?:our |more |all )?reviews\b|[\u2605\u2b50]{3,}|\u2605 on google|\breview(?:ed)? us on\b"
                      r"|\b(?:kind words|client love|customer love|love notes|raving fans|word of mouth|success stories|(?:client|customer|patient|guest|member) stories|happy (?:customers|clients) say|praise for|customer feedback|client feedback)\b"
                      r"|\b(?:don'?t|do not) (?:just )?take (?:our|my) word\b")
+_SOON_HERE = r"(?:(?:are |is |will be )?coming (?:very )?soon|check back|(?:still |now )?loading|to come\b|none yet|will appear here|under construction)"
 REVIEW_HEAD = re.compile(r"\breviews\b(?! ?\(0\))")
 # a shop's empty review tab: the word is there, the reviews are not
-NO_REVIEWS = re.compile(r"\b(?:no|0|zero) (?:customer |product )?reviews\b(?! needed)|\breviews? ?\(0\)|\bbe the first (?:one )?to (?:write a |leave a )?review|\bnot (?:yet )?(?:been )?reviewed\b|\bno ratings? yet\b")
+NO_REVIEWS = re.compile(rf"\b(?:(?:customer|client|patient|guest|google) )?(?:testimonials?|reviews|(?:are saying|say|think))\b[\s:.!?-]{{0,4}}{_SOON_HERE}|"
+                        r"\b(?:no|0|zero) (?:customer |product )?reviews\b(?! needed)|\breviews? ?\(0\)|\bbe the first (?:one )?to (?:write a |leave a )?review|\bnot (?:yet )?(?:been )?reviewed\b|\bno ratings? yet\b")
 REVIEW_WIDGET = re.compile(r"(trustindex|elfsight.{0,200}review|birdeye|podium|reviewsonmywebsite|sociablekit.{0,200}review|widget\.trustpilot|embedsocial|"
                            r"grade\.us|nicejob|gatherup|reviews\.io|yotpo|judge\.me|stamped\.io|shopperapproved|broadly)", re.I)
 REVIEW_PLACE = re.compile(r"(?:yelp\.[a-z.]{2,7}/biz/|tripadvisor\.[a-z.]{2,7}/|trustpilot\.com/review/|angi\.com/companylist|houzz\.com/(?:pro|professionals)/|search\.google\.[a-z.]{2,7}/local/reviews|theknot\.com/marketplace/|weddingwire\.com/(?:biz|reviews)/|healthgrades\.com/)", re.I)
@@ -1079,9 +1213,71 @@ def _quoted_people(soup):
     return False
 
 
+# somebody signed it: "<blockquote>... <cite>Rita S.</cite>", '"Best tacos in town" - Chicago Tribune'
+_SIGNED = r"(?:[A-Z][a-z]+ [A-Z]\.|[A-Z]\. ?[A-Z]\.|[Tt]he [A-Z]\w+ [Ff]amily|[A-Z][\w.' ]{2,40}, (?!Jr\b|Sr\b|Owner|Co-|Founder|President|CEO|Chef|Manager|Director|Pastor|Attorney|Dentist|Doctor|Partner|Head|Lead|Master)[A-Z][a-z]+|(?:[A-Z][\w']+ ){0,3}(?:Tribune|Times|Reporter|Magazine|News|Herald|Post|Journal|Gazette|Eater|Yelp|Google|Trip ?[Aa]dvisor|Facebook))"
+SIGNED_QUOTE = re.compile(rf"\"[^\"\n]{{12,400}}\"[\s.,]{{0,3}}[-~|(]{{0,2}} ?{_SIGNED}")
+SIGNED_END = re.compile(rf"(?:^|[-~.!?\"|)] ?){_SIGNED}\W*$")
+
+
+def _signed_quote(soup, text):
+    if SIGNED_QUOTE.search(text.flat):
+        return True
+    for q in soup.find_all("blockquote", limit=30):
+        said = squash(fold(q.get_text(" ", strip=True)[:1500]))
+        if len(said) > 25 and not in_unseen(q) and SIGNED_END.search(said) and not re.search(r"\d+:\d+", said):
+            return True
+    return False
+
+
+def _empty_heads(soup):
+    """[(words of a review headline, what is wrong under it)]: "drawn" when there is nothing there yet, or "Loading...", so a program may fill
+    it in, and "none" for "coming soon" or "0 reviews"."""
+    out = []
+    for h in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6"], limit=100):
+        said = squash(fold(h.get_text(" ", strip=True)[:200])).lower()
+        if not (REVIEWS.search(said) or REVIEW_HEAD.search(said)) or in_unseen(h):
+            continue
+        under, inside, more = "", {id(x) for x in h.descendants}, False
+        for n, x in enumerate(h.next_elements):
+            if n > 400:                              # far enough: what stands there we don't know
+                more = True
+                break
+            name = getattr(x, "name", None)
+            if id(x) in inside:
+                continue
+            if name in ("footer", "form", "nav") or (name and re.fullmatch("h[1-6]", name) and name <= h.name):
+                break
+            if name in ("img", "iframe", "a", "video", "picture"):              # a picture or a link may well be a review
+                more = True
+                break
+            if name is None and type(x).__name__ == "NavigableString" and x.parent.name not in SILENT:
+                under += " " + str(x)[:300]
+                if len(under) > 160:
+                    more = True
+                    break
+        under = squash(fold(under)).lower()
+        if more:
+            continue
+        if not re.search(r"\w", under) or re.match(r"\W*(?:still |now )?loading\b", under):
+            out.append((said, "drawn"))
+        elif re.match(rf"\W*{_SOON_HERE}", under) or NO_REVIEWS.search(under):
+            out.append((said, "none"))
+    return out
+
+
+def reviews_drawn(soup):
+    """Is there a headline for reviews over an empty place, on a page with programs that may fill it?"""
+    return soup.find("script", src=True) is not None and any(why == "drawn" for _h, why in _empty_heads(soup))
+
+
 def says_reviews(soup, text):
-    none = text.find(NO_REVIEWS)
+    empty = _empty_heads(soup)
+    none = bool(empty) or text.find(NO_REVIEWS)
     low = NO_REVIEWS.sub(" ", text.low) if none else text.low
+    for said, _why in empty:
+        low = low.replace(said, " ")
+    if none:                                         # what is left of an empty review tab: "Customer reviews"
+        low = re.sub(r"\b(?:customer|client|product|patient|guest) reviews\b", " ", low)
     if REVIEWS.search(low) or (not none and text.find(REVIEWS)) or schema_has(soup, "aggregateRating", "reviewRating"):
         return True
     if any(set(_type_names(it.get("@type"))) & {"Review", "AggregateRating"} for it in json_ld(soup)[0]):
@@ -1092,7 +1288,7 @@ def says_reviews(soup, text):
         return True
     if any(re.search(r"\b[45](?:\.\d)? ?(?:-| )?stars?\b(?! hotel)", str(i.get("alt") or "")[:200], re.I) for i in soup.find_all("img", alt=True)):
         return True
-    if RATED_ON.search(low) or _quoted_people(soup):
+    if RATED_ON.search(low) or _quoted_people(soup) or _signed_quote(soup, text):
         return True
     for el in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "a", "button"]) if not none else ():
         t = squash(fold(el.get_text(" ", strip=True)[:200])).lower()
@@ -1102,14 +1298,14 @@ def says_reviews(soup, text):
 
 
 ABOUT = re.compile(r"\babout (?:us|me|the (?:owners?|team|company|shop|chef|founders?|doctors?|artist|practice|firm|club|school|studio|author|photographer|designer|farm|family|attorneys?|agent))\b"
-                   r"|\b(?:our|my) (?:story|team|founders?|staff|crew|doctors|dentists|attorneys|lawyers|people|pastors?|ministers?|priests?|rabbi|imam|principal|faculty|coaches|teachers|instructors|stylists|leadership|family has|family)\b"
+                   r"|\b(?:our|my) (?:story|team(?! of (?:\w+ )?(?:professionals|experts|specialists))|founders?|staff|crew|doctors|dentists|attorneys|lawyers|people|pastors?|ministers?|priests?|rabbi|imam|principal|faculty|coaches|teachers|instructors|stylists|leadership|family has|family)\b"
                    r"|\bmeet (?:the |our |your |my |dr\b|\w+,|\w+$|\w+ \w+$)|\bwho we are\b|\bwho i am\b|\b(?:founded|started|established|opened|run|owned|led) (?:(?:and|&) (?:run|operated|owned|led) )?by\b"
                    r"|\b(?:family|locally|woman|women|veteran|minority|black|latina?o?|independently|employee)[ -](?:owned|run|operated|led)\b|\bfamily (?:business|owned|bakery|farm|practice|company|firm)\b"
-                   r"|\b(?<!home )(?<!home-)(?<!business )(?<!pet )(?<!property )(?<!car )(?<!dog )(?<!vehicle )(?<!building )(?<!truck )(?<!boat )(?<!cat )(?<!house )(?:owner|co-owner|founder|co-founder|proprietor)\b(?!s\b|'s| manual| of (?:a|your|the))"
+                   r"|\b(?<!home )(?<!home-)(?<!business )(?<!pet )(?<!property )(?<!car )(?<!dog )(?<!vehicle )(?<!building )(?<!truck )(?<!boat )(?<!cat )(?<!house )(?:owner|co-owner|founder|co-founder|proprietor)\b(?!s\b|'s| manual| financ| of (?:a|your|the))"
                    r"|\b(?:two|three|four|second|third|fourth|fifth|\d)[ -]generations?\b|\b(?:husband[ -]and[ -]wife|father[ -]and[ -](?:son|daughter)|mother[ -]and[ -](?:son|daughter)|(?:two|three) (?:brothers|sisters|friends))\b"
                    r"|\b(?:our (?:hosts?|innkeepers?|chefs?|pharmacists?|broker)|your (?:hosts|innkeepers?))\b|\bthe (?!whole|entire|human|royal|modern|average|new|product|rest|cat |dog )[a-z'-]{2,20} family (?:has|have|runs?|owns?|opened|started|is|are)\b|\bmy name is\b|\b(?:hi|hello|hey)[,!]? (?:there[,!]? )?(?:i'?m|i am|we'?re|we are|my name)\b|\bleadership team\b|\bqui[e\u00e9]nes somos\b|\b[u\u00fc]ber uns\b|\bqui sommes[- ]nous\b")
 I_AM = re.compile(r"\bI(?:'m| am) (?:[A-Z][a-z]+|a |an |the )|\bDr\. [A-Z][a-z]+(?: [A-Z][a-z]+)? (?:is|has|grew|was|earned|graduated|founded|leads|and)\b"
-                  r"|\b(?:[Aa]ttorney|[Cc]hef|[Oo]wner|[Mm]aster [Pp]lumber|[Mm]aster [Ee]lectrician|[Bb]roker|[Pp]harmacists?|[Pp]astor|[Cc]oach) [A-Z][a-z]+ [A-Z][a-z]+\b"
+                  r"|\b(?:[Aa]ttorney|[Cc]hef|[Oo]wner|[Mm]aster [Pp]lumber|[Mm]aster [Ee]lectrician|[Bb]roker|[Pp]harmacists?|[Pp]astor|[Cc]oach|[Dd]irector|[Pp]rincipal) [A-Z][a-z]+ [A-Z][a-z]+\b"
                   r"|\b[A-Z][a-z]+(?: [A-Z][a-z]+)?(?: and [A-Z][a-z]+(?: [A-Z][a-z]+)?)? (?:started|founded|opened|bought|took over) (?:the|this|our|with|it|a) ")
 
 
@@ -1125,17 +1321,13 @@ def says_about(soup, text):
 
 
 LICENSE = re.compile(r"\blicen[sc]ed\b(?! (?:driver|under|merch\w*|product|nfl|nba|mlb|nhl|by|from|to|realtors|content|music|image|character|apparel|and unlicensed))|\b(?:fully |properly )?insured\b(?! (?:parcel|shipping|mail|deliver|post|driver|patients?))|\bbonded\b(?! (?:leather|warehouse))"
-                     r"|\blicen[sc]es?(?: (?:no|nos|number|numbers|num|nr|id)\b\.?)? ?[:#] ?#? ?(?=[\w-]*\d)[\w-]{3,}|\blicen[sc]e (?:no\b\.?|number|#)? ?(?=[\w-]*\d{3})[\w-]{4,}|\blic\b\.? ?(?:no\b\.?|#|:)? ?#? ?(?=[\w-]*\d{3})[\w-]{4,}"
-                     r"|\b(?:hold|holds|have|has|carry|carries) (?:an? |all |the |our |full ){0,2}(?:\w+ ){0,3}licen[sc]es?\b|\bproof of insurance\b|\bcertificates? of insurance\b|\bliability (?:insurance|coverage)\b|\bcarry (?:\w+ ){0,4}insurance\b"
+                     r"|\blicen[sc]es?(?: (?:no|nos|number|numbers|num|nr|id)\b\.?)? ?[:#] ?#? ?(?=[\w.-]*\d)[\w.-]{3,}|\blicen[sc]e (?:no\b\.?|number|#)? ?(?=[\w.-]*\d{3})[\w.-]{4,}|\blic\b\.? ?(?:no\b\.?|#|:)? ?#? ?(?=[\w.-]*\d{3})[\w.-]{4,}"
+                     r"|\b(?:hold|holds|have|has|carry|carries) (?:an? |all |the |our |full ){0,2}(?:\w+ ){0,3}licen[sc]es?\b|\bproof of insurance\b|\bcertificates? of insurance\b|\bliability (?:insurance|coverage)\b|\bcarry (?:\w+ ){0,4}(?:insurance\b|liability\b|workers'? comp)"
                      r"|\b(?:roc|ccb|cslb|dpor|lara|cbc|cfc|cgc|ccc|ec|er|cac)[ .:#-]{0,3}(?:lic(?:ense)?\.?)?[ .:#-]{0,3}\d{4,}\b|\bmaster (?:plumber|electrician)\b[^.]{0,20}\d{3,}|\bstate[ -](?:certified|licen[sc]ed|registered)\b"
                      r"|\bgas safe (?:registered|engineers?)\b|\b(?:niceic|napit|corgi)\b|\bregistered (?:electrician|plumber|gas ?fitter)s?\b|\bepa[ -]certified\b")
 NEGATED = re.compile(r"\b(?:(?<!if you're )(?<!if you are )(?<!if it's )(?<!if it is )not|never|isn'?t|aren'?t|no longer|neither|nor|without|don'?t|cannot|can'?t|no(?!-)|voids?)\b[^.!?;]{0,40}$")
 # advice to the reader or a question ("Is your roofer insured?") says nothing about this business
-ADVICE = re.compile(r"\b(?:is your|are your|if your|bring your|show your|send your|does your|make sure|ask (?:if|for|whether|to see)|hir(?:e|ing) an?|choos(?:e|ing) an?|find an?|look(?:ing)? for|only use|check that|they(?:'re| are))\b[^.!?;]{0,40}$")
-# the business itself says it has none ("We are not licensed or insured"), and not that others have none
-DENIES = re.compile(r"(?:\b(?:we|i|we'?re|i'?m|our (?:company|crew|team|business)) (?:are |am |is )?(?:currently |yet )?(?:(?:not|aren'?t|never|no longer) (?:currently |yet |a |fully )?|un)|(?:^|[.!?;|] )not (?:currently |yet )?)(?:licen[sc]ed|insured|bonded)\b"
-                    r"|\b(?:we|i) (?:do not|don'?t) (?:have|carry|hold) (?:an? |any )?(?:\w+ )?(?:licen[sc]e|insurance)\b")
-
+ADVICE = re.compile(r"\b(?:must|need to (?:be|have)|is your|are your|if your|bring your|show your|send your|does your|make sure|ask (?:if|for|whether|to see)|hir(?:e|ing) an?|choos(?:e|ing) an?|find an?|look(?:ing)? for|only use|check that|they(?:'re| are))\b[^.!?;]{0,40}$")
 
 def _stated(rx, text):
     """Does the page say it, somewhere where it isn't denied or advice to the reader?"""
@@ -1148,18 +1340,19 @@ def _stated(rx, text):
 
 
 def says_license(text):
-    """(stated, denied): does the page mention a license or insurance of the business, or say that it has none?"""
-    stated = _stated(LICENSE, text)
-    return stated, not stated and bool(text.find(DENIES))
+    """Does the page mention a license or insurance of the business? "We are not licensed in Wisconsin yet" is no yes, and no
+    fault either: a sentence that says no can be about one job, one state or one kind of work."""
+    return _stated(LICENSE, text)
 
 
-GUARANTEE = re.compile(r"\bguarantee[ds]?\b(?! (?:issue|low prices|delivery))|\bwarrant(?:y|ies|ied|eed)\b(?! (?:registration|claims?|void))|\bmoney[ -]back\b|\bsatisfaction (?:is )?(?:guaranteed|promise|assured)\b|\bwe stand behind\b"
-                       r"|\b(?:we|we'll|we will) make it right\b|\b100% satisfaction\b|\bor (?:it'?s free|you don'?t pay)\b|\bmake (?:it|things) right\b|\b(?:replaced?|redo|re-do|repaired?|fix(?:ed)?)\b[^.!?;|]{0,30}\b(?:for free|free of charge|at no (?:extra )?(?:cost|charge)|on us|no charge)\b|\bour (?:promise|pledge)\b|\bhappiness guarantee\b")
+GUARANTEE = re.compile(r"\bguarantee[ds]?\b(?! (?:issue|low prices|delivery))|\bwarrant(?:y|ies|ied|eed)\b(?! (?:registration|claims?|void|compan|provider|plans?))|\bmoney[ -]back\b|\bsatisfaction (?:is )?(?:guaranteed|promise|assured)\b|\bwe stand behind\b"
+                       r"|\b(?:we|we'll|we will) make it right\b|\b100% satisfaction\b|\bor (?:it'?s free|you don'?t pay)\b|\bmake (?:it|things) right\b|\b(?:replaced?|redo|re-do|repaired?|fix(?:ed)?)\b[^.!?;|]{0,30}\b(?:for free|free of charge|at no (?:extra )?(?:cost|charge)|on us|no charge)\b|\bour (?:promise|pledge)\b|\bhappiness guarantee\b"
+                       r"|\bwe(?:'ll| will)? (?:come|clean|paint|wash|treat|cut|trim|do|spray|mow|service)\b[^.!?;|]{0,30}\b(?:again|back|until|over)\b[^.!?;|]{0,20}\b(?:free|no charge)\b(?! (?:refills?|drinks?|coffee|seconds))"
+                       r"|\bnot (?:completely |100% |fully )?(?:happy|satisfied)\b[.,?!]? (?:then )?you (?:don'?t pay|pay nothing)\b|\b(?:workmanship|labor) (?:coverage|warranty)\b")
 
 
 def says_guarantee(text):
-    """(stated, denied); denied is always False: "no guarantee of results" is a lawyer's sentence, not a fault."""
-    return _stated(GUARANTEE, text), False
+    return _stated(GUARANTEE, text)
 
 
 SOCIAL = {"facebook.com": "facebook.com", "fb.com": "facebook.com", "fb.me": "facebook.com", "instagram.com": "instagram.com",
@@ -1169,6 +1362,12 @@ SOCIAL = {"facebook.com": "facebook.com", "fb.com": "facebook.com", "fb.me": "fa
 # the first part of the address: whole names only, or "homegrownstems" would be Facebook's "home" page
 NOT_PROFILE = {"", "share", "sharer", "sharer.php", "share.php", "sharearticle", "intent", "dialog", "plugins", "embed", "watch", "home", "home.php", "login", "login.php", "signup", "cws", "hashtag", "search",
                "policies", "policy", "privacy", "help", "legal", "about", "terms", "explore", "tr", "shareArticle".lower(), "messages", "settings", "i"}
+
+
+# pages of website builders, and names nobody chose: what a template links to until the owner changes it
+TEMPLATE_PAGES = {"wix", "wixcom", "wixstudio", "squarespace", "godaddy", "weebly", "wordpress", "wordpresscom", "wordpressdotcom", "shopify", "webflow", "duda", "elementor", "elemntor", "elegantthemes",
+                  "jimdo", "strikingly", "site123", "zyro", "hostinger", "bigcommerce", "ionos", "networksolutions", "vistaprint", "carrd", "framer", "envato", "themeforest",
+                  "yourpage", "yourname", "yourbusiness", "yourbusinessname", "yourcompany", "yourusername", "yourprofile", "youraccount", "username", "example", "facebook", "instagram", "twitter", "linkedin", "youtube"}
 
 
 def social_net(url):
@@ -1185,12 +1384,13 @@ def social_net(url):
 def socials(soup):
     """{network: address} of links to the business's own pages, not share buttons or bare home pages."""
     out = {}
-    for a in soup.find_all("a", href=True):
+    for a in links(soup):
         net = social_net(a["href"].strip())
         if not net:
             continue
         parts = (urlparse(a["href"].strip()).path or "").lower().strip("/").split("/")
-        if parts[0] in NOT_PROFILE or (parts[:2] == ["pin", "create"]):
+        who = parts[1] if parts[0] in ("company", "in", "user", "c", "channel", "pages", "pg", "school", "showcase") and len(parts) > 1 else parts[0]
+        if parts[0] in NOT_PROFILE or (parts[:2] == ["pin", "create"]) or re.sub(r"[^a-z0-9]", "", who) in TEMPLATE_PAGES:
             continue
         out.setdefault(net, a["href"].strip()[:300])
     return out
@@ -1348,11 +1548,11 @@ KIND_WORDS = {
     "salon": r"salons?|hair|haircuts?|barbers?|barbershop|nails?|manicures?|pedicures?|spa|lash(?:es)?|brows?|waxing|beauty|stylists?|facials?|tattoos?|massages?|blowouts?|balayage|microblading",
     "health": r"dentists?|dental|dentistry|orthodont\w+|doctors?|physicians?|clinic|chiropract\w+|physical therap\w+|optometr\w+|eye (?:care|exams?)|pediatric\w*|"
               r"medical|therapists?|psycholog\w+|counsel(?:ing|ors?)|veterinar\w+|vet|pharmac(?:y|ies)|patients?|dermatolog\w+|podiatr\w+|acupuncture|urgent care|implants",
-    "professional": r"attorneys?|lawyers?|law (?:firm|offices?|group)|legal|accountants?|accounting|cpas?|tax(?:es)?|bookkeep(?:er|ers|ing)|insurance (?:agency|agent|agents|broker)|real estate|"
-                    r"realtors?|brokerage|financial (?:advis\w+|planning)|consult(?:ing|ants?)|architects?|architecture|engineering|marketing agency|web design|notary|photograph(?:y|er|ers)|payroll|estate planning",
+    "professional": r"attorneys?|lawyers?|probate|wills|divorces?|personal injury|immigration law|law (?:firm|offices?|group)|legal|accountants?|accounting|cpas?|tax(?:es)?|bookkeep(?:er|ers|ing)|insurance (?:agency|agent|agents|broker)|real estate|"
+                    r"realtors?|realty|brokerage|financial (?:advis\w+|planning)|consult(?:ing|ants?)|architects?|architecture|engineering|marketing agency|web design|notary|photograph(?:y|er|ers)|payroll|estate planning",
     "church": r"church|parish|chapel|cathedral|synagogue|mosque|temple|ministry|ministries|worship|sermons?|mass times|pastor|congregation|bible study",
     "school": r"academy|high school|elementary school|middle school|private school|charter school|montessori school|admissions|tuition|faculty|college[- ]prep|student handbook|school year",
-    "other": r"auto repair|auto body|mechanics?|body shop|oil changes?|brakes|car wash|towing|gym|fitness|yoga|pilates|personal training|martial arts|dance studio|hotel|motel|inn|bed and breakfast|"
+    "other": r"auto repair|auto body|mechanics?|body shop|oil changes?|brakes|tires?|auto glass|windshields?|car wash|towing|gym|fitness|yoga|pilates|personal training|martial arts|dance studio|hotel|motel|inn|bed and breakfast|"
              r"daycare|preschool|child care|driving school|tutoring|nonprofit|museum|theater|theatre|bowling|self storage|dog grooming|pet grooming|boarding|kennels?|funeral home|parking|fencing club",
 }
 KIND_RX = {k: re.compile(rf"\b(?:{v})\b") for k, v in KIND_WORDS.items()}
@@ -1380,51 +1580,94 @@ KIND_TYPES["shop"] += " shoppingcenter movierentalstore"
 KIND_TYPES["salon"] += " medicalspa"
 KIND_TYPES["health"] += " publichealth medicaltherapy"
 KIND_TYPES["professional"] += " bankorcreditunion"
-# what the words of a name add up to: "Village Hardware Store" is a shop, whatever its shelves hold. The first
-# line that fits decides, and only the title and the headline are asked.
+# what the words of a name add up to. A name ends in its trade: "Church Street Barbers" cut hair, "The Law Firm Cafe" pours coffee, and
+# "Village Hardware Store" is a shop, whatever its shelves hold. Where two of these fit the same words, the first one counts.
 KIND_HEADS = [(k, re.compile(rf"\b(?:{v})\b")) for k, v in (
-    ("other", r"(?:dog|pet|cat) (?:grooming|groomers?|boarding|daycare|day care|training|walking)|kennels?|dance (?:studio|school|academy)|yoga studio|fencing (?:club|academy|lessons|classes|school)|"
+    ("other", r"(?:dog|pet|cat) (?:grooming(?: salon| shop)?|groomers?|boarding|daycare|day care|training|walking)|kennels?|dance (?:studio|school|academy)|yoga(?: studio)?|fencing (?:club|academy|lessons|classes|school)|"
               r"(?:driving|swim|music|cooking|language|flight|dance|karate|martial arts|riding) (?:school|academy|lessons)|(?:sports?|tennis|golf|country|soccer|rowing|boat|yacht|climbing|boxing|fitness|health) club|"
-              r"gym|museum|self[- ]storage|funeral homes?|auto (?:body|repair)|car repair|body shop|tire shop|repair shop|car wash|towing|bowling|daycare|day care|preschool|child ?care|nursery school|parking|"
-              r"hotel|motel|bed (?:and|&) breakfast|theat(?:er|re)"),
-    ("church", r"church|parish|chapel|cathedral|synagogue|mosque|ministries|tabernacle"),
-    ("school", r"high school|elementary school|middle school|private school|charter school|montessori|academy"),
-    ("salon", r"(?:barber|nail|hair|beauty|tattoo) (?:shop|salon|studio|bar|parlou?r)|barbershop|barber'?s?|day spa|hair salon"),
-    ("professional", r"attorneys?|lawyers?|law (?:firm|offices?|group)|cpas?|accountants?|bookkeepers?|insurance (?:agency|agent|broker)|realtors?|photographers?|architects?"),
-    ("restaurant", r"(?:coffee|sandwich|pizza|ice cream|donut|doughnut|bagel|pastry|cake|tea|juice|smoothie) (?:shop|house|bar|truck)|restaurant|bistro|pizzeria|taqueria|bakery|brewery|brewing co\w*|diner|food truck|steakhouse"),
-    ("health", r"dentists?|dental (?:clinic|office|practice|care)|chiropract\w+|veterinar\w+|physical therap\w+|optometrists?|medical (?:clinic|center)|pharmacy"),
+              r"gym|museum|self[- ]storage|funeral homes?|auto (?:body|repair|glass)|car repair|body shop|tires?(?: shop)?|repair shop|car wash|towing|bowling|daycare|day care|preschool|child ?care|nursery school|parking (?:garage|deck)|"
+              r"hotel|motel|inn|bed (?:and|&) breakfast|theat(?:er|re)|laundromat|laundry"),
+    ("church", r"church|parish|chapel|cathedral|synagogue|mosque|masjid|temple|ministries|tabernacle"),
+    ("school", r"high school|elementary school|middle school|private school|charter school|montessori(?: school)?|academy|school"),
+    ("salon", r"(?:barber|nail|hair|beauty|tattoo) (?:shop|salon|studio|bar|parlou?r)|barbershop|barber'?s?|barbers|day spa|spa|salon|nails|massage(?: therapy)?"),
+    ("professional", r"attorneys?(?: at law)?|lawyers?|law(?: (?:firm|offices?|group))?|cpas?|accountants?|accounting|bookkeepers?|bookkeeping|insurance(?: (?:agency|agent|broker))?|realtors?|realty|real estate|photographers?|photography|architects?|consulting"),
+    ("restaurant", r"(?:coffee|sandwich|pizza|ice cream|donut|doughnut|bagel|pastry|cake|tea|juice|smoothie) (?:shop|house|bar|truck)|restaurant|bistro|pizzeria|pizza|taqueria|bakery|brewery|brewing(?: co\w*)?|diner|food truck|steakhouse|"
+                   r"caf[e\u00e9]|coffee|grill|tavern|pub|deli|eatery|catering|sushi|bbq|creamery"),
+    ("health", r"dentists?|dentistry|dental(?: (?:clinic|office|practice|care|group))?|chiropract\w+|veterinar\w+|physical therap\w+|optometrists?|medical (?:clinic|center)|clinic|pharmacy|orthodontics|orthodontists?|pediatrics|acupuncture"),
+    ("home", r"plumb(?:ing|ers?)|roof(?:ing|ers?|s)|hvac|heating|cooling|air conditioning|electric(?:al|ians?)?|landscap(?:ing|ers?)|lawn care|paint(?:ing|ers?)|remodel(?:ing|ers?)|contractors?|construction|builders|handyman|"
+             r"clean(?:ing|ers)(?: services?)?|maids?|movers|moving(?: company)?|locksmiths?|pest control|garage doors?|gutters?|siding|masonry|concrete|paving|fence|fencing|tree service|repair pros?|appliance repair|chimney(?: sweeps?)?|"
+             r"flooring|drywall|insulation|restoration|junk removal|pressure washing|pool service|septic|drains?"),
     ("shop", r"(?:hardware|paint|lighting|flooring|furniture|book|grocery|liquor|toy|pet|shoe|clothing|bike|fence|deck|plumbing supply|garden|thrift|antique|gift|flower|candle|home goods|tea|wine|record|music|comic) (?:& \w+ )?(?:store|shop|market|outlet)|"
-             r"\w+ store|garden cent(?:er|re)|boutique|florists?|bookstore|bookshop|supply store|gift shop"),
+             r"\w+ store|garden cent(?:er|re)|boutique|florists?|flowers|bookstore|bookshop|books|\w+ supply(?: store)?|\w+ shop|jewel(?:ers?|ry)|antiques|furniture|hardware"),
 )]
+# a trade has to show in its own words too: a name alone ("Falls Church", "Academy") proves nothing
+KIND_PROOF = {
+    "church": r"worship|sermons?|mass|masses|pastors?|reverend|ministr(?:y|ies)|congregations?|prayers?|bible|scripture|jesus|christ|god|faith|gospel|holy|communion|imam|rabbi|shabbat|torah|khutbah|quran|diocese|sunday school|"
+              r"lutheran|methodist|catholic|presbyterian|episcopal|baptist|orthodox|evangelical|parishioners?",
+    "school": r"students?|pupils?|tuition|admissions?|enroll\w*|faculty|curriculum|classrooms?|principal|kindergarten|grades? (?:\d|k)|teachers?|k-?(?:8|12)",
+    "other": r"rooms|guests|check-?in|nights?|tickets?|plays|exhibits?|members?|memberships?|classes|lessons|trainers?|washers|dryers|machines|wheels|alignment|dogs?|cats?|children|kids|families|services?|repairs?|units|ages? \d|lunch",
+}
+KIND_PROOF = {k: re.compile(rf"\b(?:{v})\b") for k, v in KIND_PROOF.items()}
+# streets and towns that borrow the word: "Church Street", "Chapel Hill", "Falls Church"
+BORROWED = re.compile(r"\bfalls church\b|\b(?:church|chapel|temple|abbey|parish|cathedral|academy|college|university|school|seminary|hotel|museum|theat(?:er|re)|court|market|mill|park|garden|hospital|bank|depot|station|barber|baker|cook|law) "
+                      r"(?:street|st|road|rd|avenue|ave|lane|ln|hills?|drive|dr|boulevard|blvd|way|square|sq|row|point|creek|grove|heights|village|town|city|terrace|corner|crossing|district|county|island|valley|river|springs|parkway|pkwy|station)\b(?! church| chapel| school)")
+_CUT = re.compile(r"\s[|\u2013\u2014-]+\s|[|:,;\u00b7\u2022!?]|\s(?:in|on|at|near|serving|for|from|since|by|to|with|of the)\s")
+
+
+def _trades_named(line):
+    """[(kind, word)]: the trade each part of a title or headline ends in."""
+    out = []
+    for part in _CUT.split(line):
+        found = [(m.end(), m.start() - m.end(), i, k, m.group(0)) for i, (k, rx) in enumerate(KIND_HEADS) for m in rx.finditer(part)]
+        if found:
+            _e, _w, _i, kind, word = max(found, key=lambda x: (x[0], -x[1], -x[2]))
+            out.append((kind, word))
+    return out
+
+
 TYPE_TO_KIND = {t: k for k, v in KIND_TYPES.items() for t in v.split()}
 
 
 def business_kind(soup, text, types):
     """{"id": one of KINDS or "unknown", "from": the evidence}. Only what the page itself says is used:
-    its business data first, then the words of its title, headings and text. A close call is "unknown"."""
+    its business data first, then the words of its title, headings and text. A trade needs two separate signs, and a close
+    call is "unknown": then nothing in the report speaks of a trade."""
     for t in types:
         for part in re.split(r"[/:]", t):
             k = TYPE_TO_KIND.get(part.strip().lower())
             if k:
                 return {"id": k, "from": f"the business type in the page's data ({part.strip()})"}
+
+    def plain(x):
+        return BORROWED.sub(" ", fold(x).lower())
     md = meta(soup, "description")
-    places = [(5, page_title(soup)), (4, " | ".join(h.get_text(" ", strip=True) for h in soup.find_all("h1")[:3])),
-              (2, str((md.get("content") if md else "") or "")),
-              (2, " | ".join(h.get_text(" ", strip=True) for h in soup.find_all(["h2", "h3"])[:30])),
-              (1, text.flat[:20_000])]
+    title, h1 = plain(page_title(soup)[:300]), [plain(h.get_text(" ", strip=True)[:200]) for h in soup.find_all("h1", limit=3)]
+    places = [(5, title), (4, " | ".join(h1)), (2, plain(str((md.get("content") if md else "") or "")[:2000])),
+              (2, plain(" | ".join(h.get_text(" ", strip=True)[:200] for h in soup.find_all(["h2", "h3"])[:30]))), (1, plain(text.flat[:20_000]))]
     score, words = dict.fromkeys(KINDS, 0), {k: [] for k in KINDS}
-    for weight, s in places:
-        s = fold(s).lower()
+    for weight, said in places:
         for k, rx in KIND_RX.items():
-            hits = list(dict.fromkeys(m.group(0) for m in rx.finditer(s)))
+            hits = list(dict.fromkeys(m.group(0) for m in rx.finditer(said)))
             score[k] += weight * min(len(hits), 3)
             words[k] += [h for h in hits if h not in words[k]]
-    named = fold(page_title(soup)[:300] + " | " + " | ".join(h.get_text(" ", strip=True)[:200] for h in soup.find_all("h1", limit=2))).lower()
-    head = next(((k, m.group(0)) for k, rx in KIND_HEADS for m in [rx.search(named)] if m), None)
-    if head and score[head[0]] >= 0.4 * max(score.values()):
-        return {"id": head[0], "from": f"the words in the title or headline ({head[1]})"}
+    everything = " | ".join(p[1] for p in places)
+
+    def proven(kind, name):
+        """Is there a second sign, apart from the word in the name?"""
+        if kind in KIND_PROOF:
+            return any(m.group(0) not in name for m in KIND_PROOF[kind].finditer(everything)) or \
+                (kind == "other" and any(w not in name for w in words[kind]))
+        return any(w not in name and name not in w for w in words[kind])
+    all_named = [(k, w) for line in [title] + h1[:2] for k, w in _trades_named(line)]
+    named = [(k, w) for k, w in all_named if proven(k, w)]
+    if named:
+        kind, word = max(named, key=lambda x: score[x[0]])                   # max keeps the first of equals: the title's
+        if score[kind] >= 0.4 * max(score.values()):
+            return {"id": kind, "from": f"the words in the title or headline ({word})"}
     order = sorted(score, key=score.get, reverse=True)
     best, second = order[0], order[1]
-    if score[best] >= 5 and score[best] >= 1.6 * score[second]:
+    if score[best] >= 5 and score[best] >= 1.6 * score[second] and (len(words[best]) > 1 or best not in KIND_PROOF) and \
+            (best not in ("church", "school") or proven(best, words[best][0])) and \
+            (not all_named or any(k == best for k, _w in all_named)):          # never against what the name says
         return {"id": best, "from": "the words on the page (" + ", ".join(words[best][:3]) + ")"}
     return {"id": "unknown", "from": ""}

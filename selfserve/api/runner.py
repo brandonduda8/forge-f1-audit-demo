@@ -38,6 +38,10 @@ A finding with "suggestion": true is not a fault: we looked for words and didn't
 spot them. It costs nothing in the grade, comes last in report["findings"], and is
 in neither "failing" nor the free check's "top".
 
+"grade_line" (top level and report["grade_line"]) is the plain sentence that belongs beside the
+grade. An open urgent problem holds the grade and the score down (audit_pipeline.holds_down), and
+then this sentence names the problem.
+
 When a page can't be judged from its code (for example it is drawn by JavaScript),
 "grade" and "score" are null and "limited" = {"code", "reason"} says why, both at the
 top level and in report["limited"].
@@ -74,23 +78,27 @@ CACHE_BYTES = 8 * 1024 * 1024                   # ...and their size together
 CAP_SENSITIVE = ("1.5", "1.6", "4.3", "4.4", "6.6")
 # memory ceiling for one run (Render's free instance has 512 MB for everything)
 MEM_LIMIT_BYTES = int(os.environ.get("CHECKUP_MEM_MB", "240")) * 1024 * 1024
+MAX_ADDRESS = 255       # what fits in the note Square keeps with an order
 SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
 
 def normalize_url(raw):
     """Accept 'example.com', 'www.example.com/page' or a full http(s) URL."""
     s = (raw or "").strip()
-    if not s or len(s) > 300 or any(c.isspace() for c in s):
+    if not s or any(c.isspace() for c in s):
         raise ValueError("Enter a website address like example.com")
     if not SCHEME_RE.match(s) or re.match(r"^[^/]+:\d+(/|$)", s):
         s = "https://" + s     # "example.com" or "example.com:443/x" (host:port, no scheme)
-    p = urlparse(s)
+    try:
+        p = urlparse(s)
+    except ValueError:                               # "http://[x/"
+        raise ValueError("Enter a full website address like example.com") from None
     if p.scheme not in ("http", "https"):
         raise ValueError("Enter a website address that starts with http:// or https://, or just the name, like example.com")
     if p.username or p.password:
         raise ValueError("Take the name and password out of the website address and try again")
     host = (p.hostname or "").rstrip(".").lower()
-    if not host or "." not in host:
+    if not host or "." not in host or ":" in host:   # a colon here is an IPv6 number ("[::ffff:1.2.3.4]"), not a website's name
         raise ValueError("Enter a full website address like example.com")
     try:
         port = p.port
@@ -99,8 +107,10 @@ def normalize_url(raw):
     if port not in (None, 80, 443) and os.environ.get("SELFSERVE_TEST_ALLOW_LOOPBACK") != "1":
         raise ValueError("We can't check an address with a number after a colon. Try it without that part")
     netloc = host if port is None else f"{host}:{port}"
-    path = p.path or "/"
-    return f"{p.scheme}://{netloc}{path}" + (f"?{p.query}" if p.query else "")
+    url = f"{p.scheme}://{netloc}{p.path or '/'}" + (f"?{p.query}" if p.query else "")
+    if len(url) > MAX_ADDRESS:
+        raise ValueError("That address is too long for us. Type the short one, like example.com")
+    return url
 
 
 def _mark_not_measured(ev, cid, why):
@@ -442,6 +452,8 @@ def run(mode, raw_url):
     rep = structured(ev, sc, pipe)
     # grade and score are null when too little could be checked for an honest one; "limited" says why
     out = dict(base, ok=True, score=sc["total"], grade=sc["grade"])
+    if sc.get("grade_line"):                         # the sentence that belongs beside the grade, and says what holds it down
+        out["grade_line"] = rep["grade_line"] = sc["grade_line"]
     if sc.get("limited"):
         out["limited"] = rep["limited"] = dict(sc["limited"])
     if mode == "light":

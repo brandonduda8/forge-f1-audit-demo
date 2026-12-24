@@ -143,25 +143,23 @@ def wire_bytes(r):
 def page_facts(soup, url="", text=None):
     """What one page of the site says, for the checks that look across the pages that were read."""
     t = rd.page_text(soup) if text is None else text
-    lic, lic_denied = rd.says_license(t)
-    gua, _ = rd.says_guarantee(t)
-    f = rd.forms(soup)
+    f = rd.forms(soup, url)
     return {"url": url, "limited": f1_pages.plain_limit(rd.limits(soup, t)), "english": rd.is_english(soup, t),
             "not_found": rd.says_not_found(soup),
             "hours": rd.says_hours(soup, t), "area": rd.says_area(soup, t), "address": rd.says_address(soup, t),
-            "response": rd.says_response(t), "reviews": rd.says_reviews(soup, t), "about": rd.says_about(soup, t),
-            "license": lic, "license_denied": lic_denied, "guarantee": gua,
+            "response": rd.says_response(t), "reviews": rd.says_reviews(soup, t), "reviews_drawn": rd.reviews_drawn(soup), "about": rd.says_about(soup, t),
+            "license": rd.says_license(t), "guarantee": rd.says_guarantee(t),
             "form": "contact" in f["kinds"] or bool(f["service"]), "form_kinds": f["kinds"], "service": f["service"],
             "frame": f["frame"], "drawn": f["drawn"] or "unclear" in f["kinds"], "tel": bool(rd.call_buttons(soup)),
             "phone": bool(rd.phones_in(t)), "booking": rd.booking_link(soup, url)[0],
             "mail": rd.shows_mail(soup, t),
-            "next_step": rd.has_next_step(soup, t)}
+            "next_step": rd.has_next_step(soup, t, f)}
 
 
 def same_site_links(soup, base, net):
     """(distinct addresses on this site in page order, links whose address no browser could open)."""
     own, outside, bad = {}, {}, []
-    for a in soup.find_all("a", href=True):
+    for a in rd.links(soup):
         full, wrong = f1_net.join(base, a["href"])
         if wrong:
             if a["href"].strip() not in bad:
@@ -372,7 +370,7 @@ class _Run:
         """Rows about what the site says. Judged over every page that was read."""
         all_pages = [self.home] + [p for p in self.pages if not p["limited"] and not p["not_found"]]
         n = len(all_pages)
-        where = "on your homepage" if n == 1 else f"on your homepage or the {f'{n - 1} other pages' if n > 2 else 'other page'} we read"
+        where = "on your homepage" if n == 1 else f"on your homepage and the {f'{n - 1} other pages' if n > 2 else 'other page'} we read"
         def any_(k): return any(p[k] for p in all_pages)
         m = "the wording of the pages that were read"
 
@@ -382,9 +380,9 @@ class _Run:
         put("4.5", any_("response"))
         put("4.6", {"hours_stated": any_("hours"), "service_area_stated": any_("area")}, address=any_("address"),
             hours_link=any(rd.HOURS_LINK.search(rd.squash(a.get_text(" ", strip=True)[:200]).lower()) for a in self.soup.find_all("a")))
-        put("5.2", any_("reviews"))
+        put("5.2", any_("reviews"), drawn=any_("reviews_drawn"))
         put("6.1", any_("about"))
-        put("6.2", any_("license"), denied=any_("license_denied"))
+        put("6.2", any_("license"))
         put("6.5", any_("guarantee"))
 
     # ------------------------------------------------------------ everything that asks the site for more
@@ -511,7 +509,7 @@ class _Run:
             row["value"]["cert"] = cert_info(host)
         elif urlparse(self.final).port in (None, 80):
             r, _why = self.net.page("https://" + host + "/", timeout=8)
-            row["facts"]["https_works"] = r is not None and r.status_code < 400
+            row["facts"]["https_works"] = r is not None and r.status_code < 400 and str(r.url).lower().startswith("https://")
 
     # ---------------------------------------- pages and links
 
@@ -612,23 +610,30 @@ class _Run:
         self.contact = info
         good = bool(info.get("ok")) or info["state"] == "service"
         self.put("4.4", {"steps_to_send": 2 if good else "unverifiable", "contact_links": links[:3], "form_or_tel_on_target": good},
-                 "the homepage, then its contact, quote or booking link", accounted=True, contact=info, more=len(own),
+                 "the homepage, then its contact, quote or booking link", accounted=True, contact=info,
+                 read=len(self.pages), unread=len([u for u in own if u not in facts and not is_home(u, {self.final, self.url})]),
+                 address=any(p["address"] for p in [self.home] + self.pages),
+                 hidden=any(p["drawn"] or p["frame"] or p["limited"] for p in [self.home] + self.pages),
                  home_form=self.home["form"], home_tel=self.home["tel"], home_mail=self.home["mail"], home_phone=self.home["phone"])
 
     def _form_facts(self):
         """4.2 needs to know about the contact page too, which is only read in a full run."""
-        row = self.C["4.2"]
+        row, all_pages = self.C["4.2"], [self.home] + self.pages
         contact = dict(self.contact)
         if not contact:
             # the free check: a form may be on any page it doesn't open
-            links = [(f1_net.join(self.base, a["href"])[0], a) for a in self.soup.find_all("a", href=True)]
+            links = [(f1_net.join(self.base, a["href"])[0], a) for a in rd.links(self.soup)]
             links = [(u, a) for u, a in links if u and not is_home(u, {self.final, self.url}) and rd.social_net(u) is None]
             link = next((u for u, a in links if rd.is_contact(a, u)), None) or next(iter(self._more_pages()), None)
             contact = {"state": "unread" if link else "none", "target": link}
         row["facts"] = {"kinds": self.home["form_kinds"], "service": self.home["service"], "frame": self.home["frame"], "drawn": self.home["drawn"] or any(p["drawn"] for p in self.pages),
                         "booking": self.home["booking"], "contact": contact,
                         "elsewhere": next((p["url"] for p in self.pages if p["form"]), None),
-                        "phone": self.home["phone"] or self.home["tel"], "mail": self.home["mail"], "accounted": True}
+                        "phone": any(p["phone"] or p["tel"] for p in all_pages), "mail": any(p["mail"] for p in all_pages), "accounted": True}
+        # 4.1 weighs a missing number by the other ways there are to get in touch, on any page
+        self.C["4.1"].setdefault("facts", {}).update(
+            other_ways=any(p["form"] or p["mail"] or p["phone"] or p["tel"] or p["booking"] for p in all_pages),
+            address=any(p["address"] for p in all_pages), later=self.light and contact["state"] == "unread")
 
     # ---------------------------------------- pictures, scripts, style files
 

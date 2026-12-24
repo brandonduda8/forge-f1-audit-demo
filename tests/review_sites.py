@@ -134,7 +134,7 @@ site("godaddy auto repair, healthy", "castleautorepair.com", {
 <div data-aid="FOOTER_COOKIE_BANNER_RENDERED" role="dialog"><h2>This website uses cookies.</h2><p>We use cookies to analyze website traffic. By accepting, your data will be aggregated with all other user data.</p><a href="">Accept</a></div></div></div>
 <script src="//img1.wsimg.example/poly/v3/polyfill.min.js"></script><script defer src="//img1.wsimg.example/blobby/script.js"></script>""", ld(**{"@type": "AutoRepair", "name": "Castle Auto Repair"}), lang="en-US"),
     "/services": inner("Services"), "/about-us": inner("About us"), "/contact": inner("Contact", FORM)},
-    maybe=NOT_HOME | {"4.2"}, more={"img1.wsimg.example": {"*": PIC}})
+    maybe=NOT_HOME | {"4.2", "5.2"}, says={"5.2": "headline for reviews with nothing under it"}, more={"img1.wsimg.example": {"*": PIC}})
 
 # 5. Shopify, home goods store: protocol-relative files, cart and country forms, wildcard robots.txt, header inside a section, no form needed
 SHOPIFY_ROBOTS = """# we use Shopify as our ecommerce platform

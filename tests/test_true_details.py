@@ -82,11 +82,12 @@ def test_bot_check_pages_known_by_their_code_only():
 
 
 def test_reviews_guarantees_and_people_in_other_words():
-    yes = {rd.says_reviews: ["<h2>From our couples</h2><p>&ldquo;People still talk about the lamb.&rdquo;</p>", "<p>4.9 on Tripadvisor</p>", "<h2>Client stories</h2>"],
+    yes = {rd.says_reviews: ["<h2>From our couples</h2><p>&ldquo;People still talk about the lamb.&rdquo;</p>", "<p>4.9 on Tripadvisor</p>", "<h2>Client stories</h2><p>How we saved a wedding.</p>", "<blockquote>He fixed it in an hour. <cite>Rita S.</cite></blockquote>", "<p>&ldquo;Best tacos in town&rdquo; - Chicago Tribune</p>"],
            rd.says_about: ["The Rao family has run the shop since 1974", "Attorney Ines Reyes came here at nine", "Priya and Tom opened the shop in 2015", "Your innkeepers, Anneke and Paul"],
            rd.says_area: ["Day or night, anywhere in Lake County", "We work all over Warsaw", "Any address in DuPage County", "We look after yards in Addison", "Home delivery across Jayanagar"]}
     no = {rd.says_reviews: ["<h2>Our motto</h2><p>&ldquo;Do it right the first time.&rdquo;</p>", "<h2>John 3</h2><p>&ldquo;For God so loved the world&rdquo; John 3:16</p>", "<h2>Menu</h2><p>12\" pizza and 14\" pizza</p>",
-                            "<h2>FAQ</h2><p>What is \"SEO\"?</p>"],
+                            "<h2>FAQ</h2><p>What is \"SEO\"?</p>", "<p>Testimonials: coming soon</p>", "<h2>Testimonials</h2><p>Coming soon!</p>", "<h2>Customer Reviews</h2><p>Loading...</p>", "<h2>Customer reviews</h2><p>0 reviews</p>",
+                            "<h2>What our customers say</h2><p>Check back soon.</p>", "<h2>Reviews</h2>"],
           rd.says_about: ["Fun for the whole family is our goal", "Call your agent today", "The product family has grown"],
           rd.says_area: ["Loved all over the internet", "We fix it to last", "It is across from the bank"]}
     for want, table in ((True, yes), (False, no)):
@@ -95,10 +96,13 @@ def test_reviews_guarantees_and_people_in_other_words():
                 s = soup(f"<body>{x}</body>")
                 assert f(s, rd.page_text(s)) is want, x
     for x, want in (("We come back and make it right for free", True), ("If you're not happy, we make it right", True), ("our no-damage guarantee", True), ("Plants that die are replaced for free", True),
-                    ("Kids come back for free refills", False), ("Return shipping is free of charge", False), ("There is no guarantee of results", False)):
-        assert rd.says_guarantee(text(x))[0] is want, x
+                    ("Kids come back for free refills", False), ("Return shipping is free of charge", False), ("There is no guarantee of results", False),
+                    ("Not happy? Tell us and we clean it again for free", True), ("Not satisfied? You don't pay.", True), ("We work with your home warranty company", False)):
+        assert rd.says_guarantee(text(x)) is want, x
     for x, want in (("We confirm every request within two hours", True), ("Free estimates within 24 hours", True), ("We text back in under 10 minutes", True),
-                    ("Refunds confirmed within 5 days", False), ("We confirm the diagnosis in 10 days", False)):
+                    ("Refunds confirmed within 5 days", False), ("We confirm the diagnosis in 10 days", False),
+                    ("We'll be out within 48 hours", True), ("Arrives in 30 minutes or less", True), ("Emergency crew on call 24/7", True), ("24/7 plumbing service", True), ("No job too small, same-day service", True),
+                    ("We do not offer same-day service", False), ("Open 24/7. Wash and fold.", False), ("Order by 2 and it ships the same day", False), ("24/7 security cameras", False), ("Same-day wash and fold", False)):
         assert rd.says_response(text(x)) is want, x
 
 
@@ -260,13 +264,13 @@ def test_a_plumber_without_a_number_on_top_is_told_louder_than_a_shop():
     assert ap._s_phone_top(v, {"other_ways": True}, "restaurant", {})[2]["severity"] == "MINOR"
 
 
-def test_a_site_that_says_it_is_not_licensed():
-    body = ("Licensed and insured.", "We are not licensed or insured.")
-    site = Site(base(body))
+@pytest.mark.parametrize("words", ["We are not licensed or insured.", "Illinois jobs only, please: we are not licensed in Wisconsin yet.", "I am not a licensed electrician, so I will send you to one."])
+def test_a_sentence_that_says_no_license_is_never_a_fault(words):
+    """It can be about one state or one kind of work, so it is no "yes" and no problem either."""
+    site = Site(base(("Licensed and insured.", words)))
     r = check(site)
     site.close()
-    assert r.state("6.2") == "flag" and re.search(r"(?i)says? (?:that )?you (?:aren't|are not|have no)", r.words("6.2")), r.words("6.2")
-    assert not r.flags["6.2"].get("suggestion") or "spot" not in r.flags["6.2"]["title"]
+    assert r.state("6.2") == "flag" and r.flags["6.2"]["suggestion"] is True and "We didn't spot" in r.flags["6.2"]["title"], r.words("6.2")
 
 
 # ---------------------------------------------------------------- robots and noindex: one rule each

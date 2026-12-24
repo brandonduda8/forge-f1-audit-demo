@@ -57,7 +57,8 @@
       C.gradeBadge(doc, data.grade),
       el(doc, "div", {}, [
         el(doc, "h3", { text: site }),
-        el(doc, "p", { className: "score", text: C.scoreText(data.score) + (C.num(data.score) === null ? "" : "/100") })
+        el(doc, "p", { className: "score", text: C.scoreText(data.score) + (C.num(data.score) === null ? "" : "/100") }),
+        C.str(data.grade_line, 500) ? el(doc, "p", { attrs: { "data-grade-line": "" }, text: C.str(data.grade_line, 500) }) : null
       ])
     ]));
 
