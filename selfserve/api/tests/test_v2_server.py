@@ -1609,6 +1609,43 @@ def test_a_site_that_is_back_on_the_second_try_gives_the_normal_email(api, captu
     assert subjects(capture_mail) == ["Your website checkup for pro.example is ready"]
 
 
+NO_GRADE = dict(result(site="app.example", score=None, grade=None),
+                limited={"code": "javascript", "reason": "this page is drawn by JavaScript"})
+
+
+def test_a_site_we_cannot_judge_is_not_sold_and_the_free_check_says_why(api, monkeypatch):
+    monkeypatch.setattr(server, "run_checkup", lambda *a, **k: dict(NO_GRADE))
+    code, _, body = call(api["base"], "/api/check", {"url": "app.example"})
+    assert code == 200 and body["grade"] is None and body["limited"]["reason"] == "this page is drawn by JavaScript"
+    code, _, body = call(api["base"], "/api/checkout", {"url": "https://www.app.example/"})
+    assert code == 400 and "fair check" in body["error"] and api["fake"].checkouts == []
+    assert call(api["base"], "/api/checkout", {"url": "other.example"})[0] == 200
+    monkeypatch.setattr(server, "run_checkup", lambda *a, **k: result(site="app.example"))      # they rebuilt it
+    assert call(api["base"], "/api/check", {"url": "app.example"})[0] == 200
+    assert call(api["base"], "/api/checkout", {"url": "app.example"})[0] == 200
+
+
+def test_a_paid_check_without_an_honest_grade_ends_in_a_refund_not_an_empty_report(api, capture_mail, monkeypatch):
+    quick_retries(monkeypatch)
+    monkeypatch.setattr(server, "run_checkup", lambda *a, **k: dict(NO_GRADE))
+    paid(api)
+    assert wait_for(lambda: capture_mail)
+    assert buyers(capture_mail) == ["We couldn't finish the check of pro.example yet"]
+    code, _, body = call(api["base"], "/api/report?order_id=" + OID_CHECKUP)
+    assert code == 422 and body["refundable"] is True and "drawn by JavaScript" in body["error"] and "report" not in body
+    server._fatal.clear()                                         # after a restart the refund looks again
+    assert call(api["base"], "/api/refund", {"order_id": OID_CHECKUP})[0] == 200
+
+
+def test_the_owner_hears_when_a_subscriber_gets_no_monthly_result(fake, db, capture_mail, monkeypatch):
+    monkeypatch.setenv("ALERT_EMAIL", "owner@apex.example")
+    fake.state[OID_MON] = {"last": JAN1, "month": "2025-12", "failing": [], "not_measured": []}
+    for day, mails in ((30, 0), (39, 0), (41, 1), (42, 1)):
+        c = monitor.run_monitoring(lambda m, u: dict(NO_GRADE), now=JAN1 + day * DAY, store=db)
+        assert c["not_checked"] == 1 and len(capture_mail) == mails
+    assert capture_mail[0]["To"] == "owner@apex.example" and "watch.example" in capture_mail[0].get_content()
+
+
 def test_no_trouble_email_after_a_refund(api, capture_mail, monkeypatch):
     quick_retries(monkeypatch)
     monkeypatch.setattr(server, "PREWARM_DELAYS", (0.3, 0.3))

@@ -106,6 +106,8 @@ _misses = OrderedDict()         # order_id -> how often the check itself failed 
 _counters = {"free_checks": 0, "checkouts_started": 0, "reports_delivered": 0}   # since this process started
 _refunded = OrderedDict()       # order_id -> time: refunded here, never cache a report for it again
 _not_ours = OrderedDict()       # order_id -> time: a webhook for a payment that isn't an Apex order
+_uncheckable = OrderedDict()    # site -> time a free check found we can't judge it (0: we can)
+UNCHECKABLE_S = 24 * 3600
 _orders_met = OrderedDict()     # order_id -> time: a real order of ours (its checkout was made here, or it was paid)
 _ready_sent = OrderedDict()     # order_id -> time: report-ready email went out (this process)
 _prewarming = set()             # order ids whose report is being built (or waits for a new try) in the background
@@ -569,6 +571,11 @@ def _cannot_check(sess, msg):
                  "error": msg + " You can try again, or refund yourself automatically below."}
 
 
+def _limited_msg(res):
+    reason = str((res.get("limited") or {}).get("reason") or "").strip().rstrip(".")
+    return "We can't give your website a fair check: " + (reason or "too little of it can be read") + "."
+
+
 def _build(sid, sess, limit):
     """Run the check for a paid order. (result, None) or (None, answer). limit: the kind of
     allowance the caller used, given back when the checker was too busy to start."""
@@ -576,6 +583,8 @@ def _build(sid, sess, limit):
     if res.get("busy"):
         give_back(limit, sid)
         return None, (503, {"ok": False, "error": res["error"]})
+    if res.get("ok") and res.get("limited"):     # no honest report is possible: not what they paid for
+        res = {"ok": False, "fatal": True, "error": _limited_msg(res)}
     broken = not res.get("ok") and not (res.get("input_error") or res.get("fatal"))
     if broken:                               # our checker failed, not (as far as we know) their site
         with _lock:
@@ -709,10 +718,10 @@ def _refund(sid):
         res = run_checkup("light", sess["website"], pool="paid")
         if res.get("busy"):
             return 503, {"ok": False, "error": res["error"]}
-        if res.get("ok"):
+        if res.get("ok") and not res.get("limited"):
             return 409, {"ok": False, "report_possible": True,
                          "error": "Your website can be reached now. Reload this page to get your report."}
-        if not (res.get("fatal") or res.get("input_error")):
+        if not (res.get("fatal") or res.get("input_error") or res.get("limited")):
             return 503, {"ok": False, "error": "We couldn't confirm the problem just now. Try again in a minute."}
     refused = _claim_refund(sess)            # from here on no server can hand over the report
     if refused:
@@ -963,6 +972,11 @@ def start_checkout(raw_url, plan="checkup"):
         url = runner_normalize(raw_url)
     except ValueError as e:
         return 400, {"ok": False, "error": str(e)}
+    with _lock:
+        seen = _uncheckable.get(site_key(url), 0.0)
+    if time.time() - seen < UNCHECKABLE_S:       # don't sell what we already know we can't deliver
+        return 400, {"ok": False, "error": "We can't give this website a fair check, so we won't sell you a report for it. "
+                                          "The free check shows why."}
     origin = os.environ.get("SITE_ORIGIN", "").rstrip("/")
     if not origin:
         return 503, {"ok": False, "error": "Checkout isn't switched on yet."}
@@ -1702,7 +1716,8 @@ class Handler(gate.Guarded, BaseHTTPRequestHandler):
             if not res.get("ok"):
                 return self._send(422, {"ok": False, "error": res.get("error", "We couldn't load that website.")})
             bump("free_checks")
-            keep = ("site", "score", "grade", "top", "failing", "passed", "not_measured", "sections", "measured_at")
+            _cache_put(_uncheckable, host, time.time() if res.get("limited") else 0.0)
+            keep = ("site", "score", "grade", "top", "failing", "passed", "not_measured", "sections", "measured_at", "limited")
             return self._send(200, dict({k: res[k] for k in keep if k in res}, ok=True))
         if p.path == "/api/find":
             email = str(body.get("email") or "").strip().lower()[:254]
